@@ -41,6 +41,24 @@ function searchContacts(q, limit = 25) {
   return all(`SELECT * FROM contacts WHERE name LIKE ? OR phone LIKE ? OR company LIKE ? OR email LIKE ?
               ORDER BY name LIMIT ?`, like, like, like, like, limit);
 }
+// Do-not-call: once someone asks not to be called, AI calls to them are refused.
+function setDoNotCall(phone, on = true) {
+  const p = e164(phone);
+  if (!p) throw new Error('A phone number is required.');
+  const c = contactByPhone(p) || upsertContact({ phone: p });
+  run('UPDATE contacts SET do_not_call = ?, do_not_call_at = ? WHERE id = ?', on ? 1 : 0, on ? new Date().toISOString() : null, c.id);
+  return contactByPhone(p);
+}
+function isDoNotCall(phone) { const c = contactByPhone(phone); return Boolean(c && c.do_not_call); }
+
+// Is it inside the allowed window for outbound AI calls? ("8-21" = 8:00 AM up to 9:00 PM)
+function withinCallHours(date = new Date()) {
+  const [start, end] = String(config.ai.callHours || '8-21').split('-').map(Number);
+  const parts = new Intl.DateTimeFormat('en-US', { timeZone: config.timezone, hour: 'numeric', minute: 'numeric', hourCycle: 'h23' }).formatToParts(date);
+  const h = Number(parts.find((p) => p.type === 'hour').value) + Number(parts.find((p) => p.type === 'minute').value) / 60;
+  return h >= start && h < end;
+}
+
 function upsertContact({ id, name, phone, email, company, notes }) {
   const p = e164(phone);
   if (!p) throw new Error('A phone number is required.');
@@ -112,15 +130,15 @@ function findAgent(idOrName) {
   return get('SELECT * FROM ai_agents WHERE name = ? COLLATE NOCASE', String(idOrName))
       || get('SELECT * FROM ai_agents WHERE name LIKE ? COLLATE NOCASE', `%${idOrName}%`);
 }
-function upsertAgent({ id, name, greeting, instructions, voice, transfer_number, active }) {
-  const fields = { name, greeting, instructions, voice: voice || null, transfer_number: transfer_number ? e164(transfer_number) : transfer_number, active: active === undefined ? undefined : (active ? 1 : 0) };
+function upsertAgent({ id, name, greeting, instructions, voice, transfer_number, active, business_name }) {
+  const fields = { name, greeting, instructions, voice: voice || null, transfer_number: transfer_number ? e164(transfer_number) : transfer_number, active: active === undefined ? undefined : (active ? 1 : 0), business_name: business_name === undefined ? undefined : (business_name || null) };
   const existing = id ? get('SELECT * FROM ai_agents WHERE id = ?', id) : (name ? get('SELECT * FROM ai_agents WHERE name = ? COLLATE NOCASE', name) : null);
   if (existing) {
-    update('ai_agents', existing.id, fields, ['name', 'greeting', 'instructions', 'voice', 'transfer_number', 'active']);
+    update('ai_agents', existing.id, fields, ['name', 'greeting', 'instructions', 'voice', 'transfer_number', 'active', 'business_name']);
     return get('SELECT * FROM ai_agents WHERE id = ?', existing.id);
   }
   if (!name || !instructions) throw new Error('An AI agent needs a name and instructions.');
-  const r = run('INSERT INTO ai_agents (name, greeting, instructions, voice, transfer_number) VALUES (?, ?, ?, ?, ?)', name, greeting || null, instructions, fields.voice, fields.transfer_number || null);
+  const r = run('INSERT INTO ai_agents (name, greeting, instructions, voice, transfer_number, business_name) VALUES (?, ?, ?, ?, ?, ?)', name, greeting || null, instructions, fields.voice, fields.transfer_number || null, fields.business_name || null);
   return get('SELECT * FROM ai_agents WHERE id = ?', Number(r.lastInsertRowid));
 }
 
@@ -138,7 +156,7 @@ function createCallRow(fields) {
 }
 
 function updateCall(id, fields) {
-  update('calls', id, fields, ['call_sid', 'status', 'duration', 'recording_sid', 'recording_url', 'voicemail', 'transcript', 'summary', 'outcome', 'notes', 'ended_at', 'user_id', 'ai_agent_id']);
+  update('calls', id, fields, ['call_sid', 'status', 'duration', 'recording_sid', 'recording_url', 'voicemail', 'transcript', 'summary', 'outcome', 'notes', 'ended_at', 'user_id', 'ai_agent_id', 'result']);
   const row = getCall(id);
   broadcast('call', row);
   return row;
@@ -150,7 +168,7 @@ function getCall(id) {
                  WHERE c.id = ?`, id);
   if (!c) return null;
   const contact = contactByPhone(c.other_number);
-  return { ...c, transcript: safeJson(c.transcript, null), contact_name: contact?.name || null, has_recording: Boolean(c.recording_url) };
+  return { ...c, transcript: safeJson(c.transcript, null), result: safeJson(c.result, null), contact_name: contact?.name || null, do_not_call: Boolean(contact?.do_not_call), has_recording: Boolean(c.recording_url) };
 }
 function callBySid(sid) { const r = get('SELECT id FROM calls WHERE call_sid = ?', sid); return r ? getCall(r.id) : null; }
 
@@ -174,6 +192,12 @@ async function startAiCall({ agent: agentRef, to, from, context, user }) {
   if (!agent) throw new Error('No AI agent found. Create one under AI Agents first.');
   const toNum = e164(to);
   if (!toNum) throw new Error('Missing "to" number.');
+  if (isDoNotCall(toNum)) throw new Error(`${toNum} asked not to be called (do-not-call list). Only take them off the list if they ask to be called again.`);
+  if (!withinCallHours()) {
+    const fmt = (h) => { h = Number(h) % 24; return `${h % 12 || 12} ${h < 12 ? 'AM' : 'PM'}`; };
+    const [a, b] = String(config.ai.callHours).split('-');
+    throw new Error(`AI calls are only placed between ${fmt(a)} and ${fmt(b)} Central. Try again inside that window.`);
+  }
   const fromNum = pickFromNumber(from, user);
   const row = createCallRow({
     direction: 'outbound', kind: 'ai', from_number: fromNum, to_number: toNum, our_number: fromNum, other_number: toNum,
@@ -214,7 +238,7 @@ function findUser(ref) {
 
 module.exports = {
   listNumbers, numberRow, pickFromNumber,
-  contactByPhone, searchContacts, upsertContact,
+  contactByPhone, searchContacts, upsertContact, setDoNotCall, isDoNotCall, withinCallHours,
   sendText, decorateMessage, listThreads, getThread,
   listAgents, findAgent, upsertAgent,
   createCallRow, updateCall, getCall, callBySid, listCalls, startAiCall, clickToCall,

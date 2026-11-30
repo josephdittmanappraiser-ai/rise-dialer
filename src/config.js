@@ -29,6 +29,9 @@ module.exports = {
     voiceModel: env.AI_VOICE_MODEL || 'claude-haiku-5-5',
     summaryModel: env.AI_SUMMARY_MODEL || 'claude-haiku-5-5',
     defaultVoice: env.AI_DEFAULT_VOICE || 'UgBBYS2sOqTuMpoF3BR0', // ElevenLabs voice ID (Twilio default)
+    // Outbound AI calls are only placed inside this window (24-hour clock, in TZ_DISPLAY time).
+    // TCPA calling hours are 8 AM–9 PM in the called person's local time.
+    callHours: env.AI_CALL_HOURS || '8-21',
   },
 
   businessName: env.BUSINESS_NAME || 'Rise Public Adjusting',

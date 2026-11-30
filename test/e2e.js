@@ -11,6 +11,7 @@ Object.assign(process.env, {
   TWILIO_ACCOUNT_SID: 'AC' + '0'.repeat(32), TWILIO_AUTH_TOKEN: 'testtoken',
   TWILIO_API_KEY_SID: 'SK' + '1'.repeat(32), TWILIO_API_KEY_SECRET: 'secret', TWILIO_TWIML_APP_SID: 'AP' + '2'.repeat(32),
   ANTHROPIC_API_KEY: 'sk-test', ANTHROPIC_BASE_URL: `http://localhost:${FAKE_AI_PORT}`,
+  AI_CALL_HOURS: '0-24',
   ADMIN_EMAIL: 'joseph@test.com', ADMIN_PASSWORD: 'password123', ADMIN_NAME: 'Joseph Dittman',
 });
 
@@ -287,6 +288,71 @@ const ok = (name) => { passed++; console.log('  ✓', name); };
   const xfer = await hook(`/twilio/voice/ai-done?callId=${start.data.id}`, { SessionStatus: 'ended', HandoffData: end2.handoffData });
   assert.ok(xfer.text.includes('<Dial') && xfer.text.includes('<Client')); ok('transfer rings the team in the browser');
 
+  console.log('AI agent — inspection scheduling calls');
+  const agentsNow = (await api('/agents')).data;
+  const sched = agentsNow.find((a) => a.name === 'Inspection scheduler');
+  assert.ok(sched && sched.business_name.includes('Texas Insurance Appraisals')); ok('Inspection scheduler agent seeded with its own business name');
+  const ctx = 'Insured: Karen Holmes. Address: 7023 Donato Pl, Round Rock. Scheduled: Friday, December 4 at 5:00 PM with Joseph Dittman. Interior inspection. Backup times: Monday, December 7 at 10:00 AM.';
+  const sc = await api('/ai-calls', { agentId: sched.id, to: '512-555-7100', context: ctx });
+  assert.equal(sc.status, 200, JSON.stringify(sc.data)); ok('scheduler call placed');
+  const scTw = await hook(`/twilio/voice/ai-outbound?callId=${sc.data.id}`, { CallSid: sc.data.call_sid });
+  const key3 = scTw.text.match(/name="key" value="([^"]+)"/)[1];
+  aiRequests.length = 0;
+  aiScript = [
+    { text: 'Hi, this is the automated assistant calling from Texas Insurance Appraisals about the inspection at 7023 Donato Place. Is this Karen?' },
+    { text: 'Friday won\'t work, but Monday the seventh at ten works. Let me save that.', tool: { name: 'record_result', input: { status: 'new_time_agreed', appointment: 'Monday, December 7 at 10:00 AM', access: 'Interior - Karen will be home' } } },
+    { text: 'You are all set. Our office will text a confirmation. Goodbye!', tool: { name: 'end_call', input: { outcome: 'Rescheduled' } } },
+  ];
+  const f3 = [];
+  await new Promise((resolve) => {
+    const ws = new WebSocket(`ws://localhost:${PORT}/ai/relay`);
+    ws.on('message', (d) => f3.push(JSON.parse(d.toString())));
+    ws.on('open', async () => {
+      ws.send(JSON.stringify({ type: 'setup', callSid: sc.data.call_sid, customParameters: { key: key3, callId: String(sc.data.id), greeted: '0' } }));
+      await sleep(300);
+      ws.send(JSON.stringify({ type: 'prompt', voicePrompt: 'Yes. Friday does not work, can we do Monday?', last: true }));
+    });
+    const iv = setInterval(() => { if (f3.find((f) => f.type === 'end')) { clearInterval(iv); ws.close(); setTimeout(resolve, 400); } }, 100);
+  });
+  const schedSys = aiRequests.find((r) => r.stream).system;
+  assert.ok(schedSys.includes('assistant for Texas Insurance Appraisals, the office of Joseph Dittman')); ok('agent speaks for its own business name');
+  assert.ok(schedSys.includes('FIRST sentence') && schedSys.includes('automated assistant')); ok('outbound prompt requires the automated-assistant disclosure');
+  assert.ok(aiRequests.find((r) => r.stream).tools.some((t) => t.name === 'record_result')); ok('record_result tool offered to Claude');
+  const scRow = (await api('/calls/' + sc.data.id)).data;
+  assert.equal(scRow.result.status, 'new_time_agreed'); assert.equal(scRow.result.appointment, 'Monday, December 7 at 10:00 AM'); ok('structured result saved on the call');
+  assert.equal(scRow.outcome, 'Rescheduled'); ok('end_call outcome still wins as the label');
+
+  // Do-not-call: the person asks to stop, and later calls are refused
+  const dnc = await api('/ai-calls', { agentId: sched.id, to: '512-555-7200', context: ctx });
+  const dncTw = await hook(`/twilio/voice/ai-outbound?callId=${dnc.data.id}`, { CallSid: dnc.data.call_sid });
+  const key4 = dncTw.text.match(/name="key" value="([^"]+)"/)[1];
+  aiScript = [
+    { text: 'Hi, this is the automated assistant calling from Texas Insurance Appraisals.' },
+    { text: 'I am sorry about that, I will take you off our list.', tool: { name: 'record_result', input: { status: 'do_not_call' } } },
+    { text: 'Goodbye.', tool: { name: 'end_call', input: { outcome: 'Do not call' } } },
+  ];
+  const f4 = [];
+  await new Promise((resolve) => {
+    const ws = new WebSocket(`ws://localhost:${PORT}/ai/relay`);
+    ws.on('message', (d) => f4.push(JSON.parse(d.toString())));
+    ws.on('open', async () => {
+      ws.send(JSON.stringify({ type: 'setup', callSid: dnc.data.call_sid, customParameters: { key: key4, callId: String(dnc.data.id), greeted: '0' } }));
+      await sleep(300);
+      ws.send(JSON.stringify({ type: 'prompt', voicePrompt: 'Stop calling me.', last: true }));
+    });
+    const iv = setInterval(() => { if (f4.find((f) => f.type === 'end')) { clearInterval(iv); ws.close(); setTimeout(resolve, 400); } }, 100);
+  });
+  const blocked = await api('/ai-calls', { agentId: sched.id, to: '(512) 555-7200', context: ctx });
+  assert.notEqual(blocked.status, 200); assert.ok(JSON.stringify(blocked.data).includes('do-not-call')); ok('do-not-call request blocks future AI calls');
+  assert.equal((await api('/calls/' + dnc.data.id)).data.do_not_call, true); ok('call shows the number is on the do-not-call list');
+
+  // Calling hours
+  const cfg = require('../src/config');
+  cfg.ai.callHours = '0-0';
+  const late = await api('/ai-calls', { agentId: sched.id, to: '512-555-7300', context: ctx });
+  assert.notEqual(late.status, 200); assert.ok(JSON.stringify(late.data).includes('only placed between')); ok('AI calls refused outside calling hours');
+  cfg.ai.callHours = '0-24';
+
   console.log('Click-to-call');
   const c2c = await api('/click-to-call', { to: '5125551234' });
   assert.equal(c2c.status, 200); assert.equal(sent.calls.at(-1).userCell, '+18325035866'); ok('rings my cell first');
@@ -314,6 +380,12 @@ const ok = (name) => { passed++; console.log('  ✓', name); };
   assert.ok(!r.isError, JSON.stringify(r)); assert.ok(JSON.parse(r.content[0].text).call_id); ok('Claude starts an AI call (agent matched by partial name)');
   r = await callTool('click_to_call', { to: '5125551234', user: 'Stephanie' });
   assert.ok(!r.isError); assert.equal(sent.calls.at(-1).userCell, '+12545550111'); ok('Claude connects a teammate via click-to-call');
+  r = await callTool('list_calls', { kind: 'ai' });
+  assert.ok(JSON.parse(r.content[0].text).some((c) => c.result && c.result.status === 'new_time_agreed')); ok('Claude reads structured call results');
+  r = await callTool('start_ai_call', { to: '5125557200', context: 'x', agent: 'scheduler' });
+  assert.ok(r.isError && r.content[0].text.includes('do-not-call')); ok('Claude cannot call a do-not-call number');
+  r = await callTool('set_do_not_call', { phone: '5125557200', do_not_call: false });
+  assert.equal(JSON.parse(r.content[0].text).do_not_call, false); ok('Claude can take a number off the do-not-call list');
   r = await callTool('send_text', { to: '5125551234', body: 'x', from: '+19998887777' });
   assert.ok(r.isError); ok('tool errors come back cleanly');
 

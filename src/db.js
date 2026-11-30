@@ -122,6 +122,11 @@ addColumn('phone_numbers', 'ring_group_enabled', 'INTEGER NOT NULL DEFAULT 0');
 addColumn('phone_numbers', 'ring_group_user_ids', "TEXT NOT NULL DEFAULT '[]'");
 addColumn('phone_numbers', 'ring_group_cells', 'INTEGER NOT NULL DEFAULT 0');
 addColumn('phone_numbers', 'ring_group_extra', "TEXT NOT NULL DEFAULT '[]'");
+// AI scheduling calls: a structured result per call, a do-not-call flag, and a per-agent business name.
+addColumn('calls', 'result', 'TEXT');                                  // JSON from the record_result tool
+addColumn('contacts', 'do_not_call', 'INTEGER NOT NULL DEFAULT 0');
+addColumn('contacts', 'do_not_call_at', 'TEXT');
+addColumn('ai_agents', 'business_name', 'TEXT');                       // who the agent says it calls for
 
 // ---- tiny helpers -------------------------------------------------------
 const stmtCache = new Map();

@@ -15,6 +15,7 @@ if (config.mcpToken) setSetting('mcp_token', config.mcpToken);
 else if (!getSetting('mcp_token')) setSetting('mcp_token', randomToken(24));
 auth.ensureAdmin();
 require('./seed').seedAgents();
+require('./seed').ensureSchedulerAgent();
 
 const app = express();
 app.set('trust proxy', true);

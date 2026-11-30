@@ -75,7 +75,7 @@ function buildServer() {
     },
     annotations: { readOnlyHint: true },
   }, safe(({ direction, kind, phone, since, limit }) => svc.listCalls({ direction, kind, number: phone, since, limit: limit || 30 })
-    .map((c) => ({ id: c.id, at: c.started_at, direction: c.direction, kind: c.kind, other: c.other_number, contact: c.contact_name, our_number: c.our_number, user: c.user_name, ai_agent: c.ai_agent_name, status: c.status, duration_sec: c.duration, voicemail: !!c.voicemail, outcome: c.outcome, summary: c.summary, notes: c.notes }))));
+    .map((c) => ({ id: c.id, at: c.started_at, direction: c.direction, kind: c.kind, other: c.other_number, contact: c.contact_name, our_number: c.our_number, user: c.user_name, ai_agent: c.ai_agent_name, status: c.status, duration_sec: c.duration, voicemail: !!c.voicemail, outcome: c.outcome, result: c.result, summary: c.summary, notes: c.notes }))));
 
   server.registerTool('get_call', {
     title: 'Get call details',
@@ -90,7 +90,10 @@ function buildServer() {
 
   server.registerTool('start_ai_call', {
     title: 'Have the AI agent call someone',
-    description: 'Places an outbound phone call handled by an AI voice agent. Put everything the agent needs in "context": who they are calling, why, facts it may share (amounts, dates, claim numbers), and what a successful call looks like. The call summary appears in list_calls/get_call when it ends.',
+    description: 'Places an outbound phone call handled by an AI voice agent. Put everything the agent needs in "context": who they are calling, why, facts it may share (amounts, dates, claim numbers), and what a successful call looks like. ' +
+      'For inspection confirmations use agent "Inspection scheduler" and give: insured name, property address, scheduled date and time, interior or exterior only, who will attend, insurance company, referral source, and any backup times it may offer. ' +
+      'The call summary and a structured "result" (confirmed / new_time_agreed / reschedule_requested / left_voicemail / wrong_number / do_not_call / needs_human) appear in list_calls/get_call when it ends. ' +
+      'Refused for numbers on the do-not-call list and outside allowed calling hours.',
     inputSchema: {
       to: z.string().describe('Number to call'),
       context: z.string().describe('Instructions and facts for this specific call'),
@@ -133,9 +136,19 @@ function buildServer() {
       greeting: z.string().optional().describe('First line spoken on inbound calls'),
       voice: z.string().optional().describe('ElevenLabs voice ID (optional)'),
       transfer_number: z.string().optional().describe('Where to send calls that need a person; blank rings the team in the app'),
+      business_name: z.string().optional().describe('Who the agent says it is calling for (blank = the main business name)'),
       active: z.boolean().optional(),
     },
   }, safe((args) => svc.upsertAgent(args)));
+
+  server.registerTool('set_do_not_call', {
+    title: 'Add or remove a number from the do-not-call list',
+    description: 'AI calls to numbers on this list are refused. Only remove someone if they asked to be called again.',
+    inputSchema: { phone: z.string(), do_not_call: z.boolean() },
+  }, safe(({ phone, do_not_call }) => {
+    const c = svc.setDoNotCall(phone, do_not_call);
+    return { phone: c.phone, name: c.name, do_not_call: Boolean(c.do_not_call) };
+  }));
 
   server.registerTool('search_contacts', {
     title: 'Search contacts',

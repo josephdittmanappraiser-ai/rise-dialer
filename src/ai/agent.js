@@ -43,18 +43,49 @@ const TOOLS = [
     input_schema: { type: 'object', properties: { message: { type: 'string' } }, required: ['message'] },
   },
   {
+    name: 'record_result',
+    description: 'Save the result of this call for the team (it updates their schedule). Call it once, as soon as the result is clear and BEFORE end_call. Use the exact appointment wording from your instructions; never invent a time that was not offered to you.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        status: {
+          type: 'string',
+          enum: ['confirmed', 'new_time_agreed', 'reschedule_requested', 'left_voicemail', 'wrong_number', 'do_not_call', 'needs_human', 'no_decision'],
+          description: 'confirmed = they confirmed the scheduled time; new_time_agreed = they picked one of the backup times you were given; reschedule_requested = none of the offered times work (put what does work in availability); left_voicemail; wrong_number; do_not_call = they asked not to be called; needs_human = they need a person; no_decision = anything else',
+        },
+        appointment: { type: 'string', description: 'The confirmed or newly agreed date and time, word for word as offered, e.g. "Thursday, December 3 at 2:00 PM"' },
+        access: { type: 'string', description: 'Access details they gave, e.g. "Interior - wife home after 1 PM", "Exterior - gate code 1234, dog inside"' },
+        availability: { type: 'string', description: 'When they said they ARE available, if rescheduling' },
+        notes: { type: 'string', description: 'Anything else the team should know, one or two sentences' },
+      },
+      required: ['status'],
+    },
+  },
+  {
     name: 'press_keys',
     description: 'Press phone keypad keys to navigate an automated phone menu (IVR). Digits 0-9, * and #; "w" waits half a second. After pressing, stay silent and wait for the next prompt.',
     input_schema: { type: 'object', properties: { digits: { type: 'string' } }, required: ['digits'] },
   },
 ];
 
+const RESULT_LABELS = {
+  confirmed: 'Confirmed', new_time_agreed: 'New time agreed', reschedule_requested: 'Wants to reschedule',
+  left_voicemail: 'Left voicemail', wrong_number: 'Wrong number', do_not_call: 'Do not call',
+  needs_human: 'Needs a person', no_decision: 'No decision',
+};
+
+function resultLine(r) {
+  if (!r || !r.status) return '';
+  return [RESULT_LABELS[r.status] || r.status, r.appointment, r.access, r.availability ? `Available: ${r.availability}` : '', r.notes]
+    .filter(Boolean).join(' · ');
+}
+
 function nowCentral() {
   return new Date().toLocaleString('en-US', { timeZone: config.timezone, dateStyle: 'full', timeStyle: 'short' });
 }
 
 function buildSystemPrompt(agent, call) {
-  const business = getSetting('business_name') || config.businessName;
+  const business = agent.business_name || getSetting('business_name') || config.businessName;
   const contact = svc.contactByPhone(call.other_number);
   const outbound = call.direction === 'outbound';
   return `You are ${agent.name}, an AI phone assistant for ${business}. You are on a LIVE PHONE CALL. Everything you write is spoken out loud by a text-to-speech voice.
@@ -72,7 +103,9 @@ ${contact ? `- Contact on file: ${contact.name || ''}${contact.company ? `, ${co
 - Never make up facts, amounts, dates or promises that are not in your instructions. If you don't know, say a team member will follow up and take a message.
 - If anyone asks whether you are an AI or a real person, say honestly that you are an AI assistant for ${business}.
 - If they ask to be removed from calls or not to be contacted, apologize, confirm, and end the call.
-${outbound ? `- If you reach voicemail or an answering machine (a greeting, "leave a message", a beep), leave one short message: who you are, why you called, and the callback number ${prettyPhone(call.our_number)}. Then use end_call.
+${outbound ? `- In your FIRST sentence when a person answers, say that you are an automated assistant calling for ${business}.
+- If they ask you not to call them again, apologize, use record_result with status do_not_call, then end_call.
+- If you reach voicemail or an answering machine (a greeting, "leave a message", a beep), leave one short message: who you are, why you called, and the callback number ${prettyPhone(call.our_number)}. Then use end_call.
 - If you reach an automated phone menu, listen to the options and use press_keys to navigate toward a person or the right department. While waiting on hold, stay silent (reply with nothing).` : ''}
 - Use transfer_to_human when they ask for a person or need something you can't handle.
 
@@ -303,6 +336,13 @@ class RelaySession {
           this.textsSent++;
           return { result: 'Text sent.' };
         }
+        case 'record_result': {
+          const result = { ...input, recorded_at: new Date().toISOString() };
+          svc.updateCall(call.id, { result: JSON.stringify(result) });
+          this.outcome = this.outcome || RESULT_LABELS[input.status] || input.status;
+          if (input.status === 'do_not_call') svc.setDoNotCall(call.other_number, true);
+          return { result: 'Result saved.' };
+        }
         case 'press_keys': {
           const digits = String(input.digits || '').replace(/[^0-9w#*]/g, '');
           if (!digits) return { result: 'No valid digits.' };
@@ -340,7 +380,8 @@ class RelaySession {
       const summary = [s.summary, s.follow_up ? `Follow-up: ${s.follow_up}` : ''].filter(Boolean).join('\n');
       const row = svc.updateCall(callId, { summary, outcome: this.outcome || s.outcome || null });
       const who = row.contact_name || prettyPhone(row.other_number);
-      svc.notifySlack(`:robot_face: *AI call ${row.direction === 'outbound' ? 'to' : 'from'} ${who}* — ${row.outcome || ''}\n${summary}`);
+      const res = resultLine(row.result);
+      svc.notifySlack(`:robot_face: *AI call ${row.direction === 'outbound' ? 'to' : 'from'} ${who}* — ${row.outcome || ''}${res ? `\n*Result:* ${res}` : ''}\n${summary}`);
     }
   }
 }
@@ -354,4 +395,4 @@ function attachRelay(wss) {
   });
 }
 
-module.exports = { attachRelay, RelaySession, buildSystemPrompt, summarizeCall, TOOLS };
+module.exports = { attachRelay, RelaySession, buildSystemPrompt, summarizeCall, resultLine, TOOLS, RESULT_LABELS };

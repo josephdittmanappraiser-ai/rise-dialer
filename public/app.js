@@ -360,6 +360,8 @@
         <div>When</div><div>${fmtDateTime(c.started_at)}</div>
         <div>Length</div><div>${fmtDur(c.duration)}</div>
         ${c.outcome ? `<div>Outcome</div><div>${esc(c.outcome)}</div>` : ''}
+        ${c.result && c.result.status ? `<div>Result</div><div>${esc([RESULT_LABELS[c.result.status] || c.result.status, c.result.appointment, c.result.access, c.result.availability ? 'Available: ' + c.result.availability : '', c.result.notes].filter(Boolean).join(' · '))}</div>` : ''}
+        ${c.do_not_call ? `<div>Do not call</div><div>⛔ Asked not to be called — AI calls to this number are blocked</div>` : ''}
       </div>
       ${c.summary ? `<div class="section-title">Summary</div><div class="summary">${esc(c.summary)}</div>` : ''}
       ${c.ai_context ? `<div class="section-title">Instructions for this call</div><div class="small" style="white-space:pre-wrap">${esc(c.ai_context)}</div>` : ''}
@@ -376,6 +378,11 @@
   }
 
   // ================================================================ AI AGENTS
+  const RESULT_LABELS = {
+    confirmed: '✅ Confirmed', new_time_agreed: '🔁 New time agreed', reschedule_requested: '📅 Wants to reschedule',
+    left_voicemail: '📼 Left voicemail', wrong_number: '❌ Wrong number', do_not_call: '⛔ Do not call',
+    needs_human: '🙋 Needs a person', no_decision: 'No decision',
+  };
   const AGENT_TEMPLATES = {
     receptionist: {
       name: 'Receptionist',
@@ -443,6 +450,7 @@
           <div><label>Transfer calls to (blank = ring the team in the app)</label><input type="tel" name="transfer_number" value="${esc(a.transfer_number || '')}"></div>
           <div><label>ElevenLabs voice ID (optional)</label><input type="text" name="voice" value="${esc(a.voice || '')}" placeholder="Default voice"></div>
         </div>
+        <label>Calls on behalf of (blank = your main business name)</label><input type="text" name="business_name" value="${esc(a.business_name || '')}" placeholder="e.g. Texas Insurance Appraisals, the office of Joseph Dittman">
         <label class="check"><input type="checkbox" name="active" ${a.active === 0 ? '' : 'checked'}> Active</label>
         <div class="err" id="agErr"></div>
         <div class="row" style="margin-top:10px"><button class="btn primary" type="submit">Save agent</button><button class="btn" type="button" id="agCancel">Cancel</button>${agent && S.me.role === 'admin' ? '<button class="btn stop" type="button" id="agDelete" style="flex:0">Delete</button>' : ''}</div>
@@ -453,6 +461,7 @@
       const b = e.target.closest('button'); if (!b) return;
       const t = AGENT_TEMPLATES[b.dataset.t];
       form.name.value = t.name; form.greeting.value = t.greeting; form.instructions.value = t.instructions;
+      form.business_name.value = t.business_name || '';
     };
     $('#agCancel', m).onclick = closeOverlay;
     const del = $('#agDelete', m);

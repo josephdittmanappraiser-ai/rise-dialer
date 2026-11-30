@@ -11,6 +11,8 @@ Your own JustCall-style phone system, built on Twilio, with Claude running the A
   - make outbound calls you start (or Claude starts), with instructions for that one call
   - take messages, transfer to a person, send the caller a text, work through phone menus (IVR), and leave voicemails
   - write a transcript, a summary, an outcome and a follow-up for every AI call, and post it to Slack if you turn that on
+- **Inspection scheduling calls.** The "Inspection scheduler" agent calls homeowners to confirm or reschedule appraisal inspections. It says it's an automated assistant for Texas Insurance Appraisals, offers only the backup times you give it, and saves a result on every call (confirmed, new time agreed, wants to reschedule, left voicemail, wrong number, do not call, needs a person) that Claude can read and put on the calendar.
+- **Calling safeguards.** Anyone who asks not to be called goes on a do-not-call list, and AI calls to them are refused. Outbound AI calls are only placed between 8 AM and 9 PM Central (change with `AI_CALL_HOURS`, e.g. `9-20`).
 - **Voicemail.** It's recorded and transcribed, and you get a Slack alert if you turn that on.
 - **Claude connector (MCP).** Add one link in Claude and you can say things like *"text Maria that the award is signed"*, *"have the AI call these 5 insureds about unsigned iink requests"*, *"what did the AI calls today say?"* or *"ring my cell and connect me to Jacob"*.
 
