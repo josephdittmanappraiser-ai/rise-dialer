@@ -351,6 +351,8 @@ const ok = (name) => { passed++; console.log('  ✓', name); };
   cfg.ai.callHours = '0-0';
   const late = await api('/ai-calls', { agentId: sched.id, to: '512-555-7300', context: ctx });
   assert.notEqual(late.status, 200); assert.ok(JSON.stringify(late.data).includes('only placed between')); ok('AI calls refused outside calling hours');
+  const mine = await api('/ai-calls', { agentId: sched.id, to: '832-503-5866', context: ctx });
+  assert.equal(mine.status, 200); ok('my own cell can still get AI calls outside calling hours');
   cfg.ai.callHours = '0-24';
 
   console.log('Click-to-call');
