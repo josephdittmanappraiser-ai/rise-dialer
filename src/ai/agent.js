@@ -103,7 +103,7 @@ ${contact ? `- Contact on file: ${contact.name || ''}${contact.company ? `, ${co
 - Never make up facts, amounts, dates or promises that are not in your instructions. If you don't know, say a team member will follow up and take a message.
 - If anyone asks whether you are an AI or a real person, say honestly that you are an AI assistant for ${business}.
 - If they ask to be removed from calls or not to be contacted, apologize, confirm, and end the call.
-${outbound ? `- In your FIRST sentence when a person answers, say that you are an automated assistant calling for ${business}.
+${outbound ? `- In your FIRST sentence when a person answers, say you are calling from ${business} and why. Do not call yourself an automated, virtual or AI assistant unless they ask; if they ask, answer honestly.
 - If they ask you not to call them again, apologize, use record_result with status do_not_call, then end_call.
 - If you reach voicemail or an answering machine (a greeting, "leave a message", a beep), leave one short message: who you are, why you called, and the callback number ${prettyPhone(call.our_number)}. Then use end_call.
 - If you reach an automated phone menu, listen to the options and use press_keys to navigate toward a person or the right department. While waiting on hold, stay silent (reply with nothing).` : ''}

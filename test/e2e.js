@@ -316,7 +316,7 @@ const ok = (name) => { passed++; console.log('  ✓', name); };
   });
   const schedSys = aiRequests.find((r) => r.stream).system;
   assert.ok(schedSys.includes('assistant for Texas Insurance Appraisals, the office of Joseph Dittman')); ok('agent speaks for its own business name');
-  assert.ok(schedSys.includes('FIRST sentence') && schedSys.includes('automated assistant')); ok('outbound prompt requires the automated-assistant disclosure');
+  assert.ok(schedSys.includes('FIRST sentence') && schedSys.includes('calling from') && !schedSys.includes('say that you are an automated assistant')); ok('outbound prompt names the business without announcing an automated assistant');
   assert.ok(aiRequests.find((r) => r.stream).tools.some((t) => t.name === 'record_result')); ok('record_result tool offered to Claude');
   const scRow = (await api('/calls/' + sc.data.id)).data;
   assert.equal(scRow.result.status, 'new_time_agreed'); assert.equal(scRow.result.appointment, 'Monday, December 7 at 10:00 AM'); ok('structured result saved on the call');
