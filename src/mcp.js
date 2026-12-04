@@ -93,7 +93,7 @@ function buildServer() {
     description: 'Places an outbound phone call handled by an AI voice agent. Put everything the agent needs in "context": who they are calling, why, facts it may share (amounts, dates, claim numbers), and what a successful call looks like. ' +
       'For inspection confirmations use agent "Inspection scheduler" and give: insured name, property address, scheduled date and time, interior or exterior only, who will attend, insurance company, referral source, and any backup times it may offer. ' +
       'The call summary and a structured "result" (confirmed / new_time_agreed / reschedule_requested / left_voicemail / wrong_number / do_not_call / needs_human) appear in list_calls/get_call when it ends. ' +
-      'Refused for numbers on the do-not-call list and outside allowed calling hours (the admin's own cell is exempt from the hours limit).',
+      'Refused for numbers on the do-not-call list and outside allowed calling hours (an admin cell phone is exempt from the hours limit).',
     inputSchema: {
       to: z.string().describe('Number to call'),
       context: z.string().describe('Instructions and facts for this specific call'),
