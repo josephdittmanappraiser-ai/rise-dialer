@@ -193,7 +193,11 @@ async function startAiCall({ agent: agentRef, to, from, context, user }) {
   const toNum = e164(to);
   if (!toNum) throw new Error('Missing "to" number.');
   if (isDoNotCall(toNum)) throw new Error(`${toNum} asked not to be called (do-not-call list). Only take them off the list if they ask to be called again.`);
-  if (!withinCallHours()) {
+  // The admin's own cell (e.g. Joseph testing an agent) may be called any time;
+  // calling hours still apply to every other number.
+  const isAdminCell = all("SELECT cell_phone FROM users WHERE role = 'admin' AND cell_phone IS NOT NULL")
+    .some((u) => e164(u.cell_phone) === toNum);
+  if (!isAdminCell && !withinCallHours()) {
     const fmt = (h) => { h = Number(h) % 24; return `${h % 12 || 12} ${h < 12 ? 'AM' : 'PM'}`; };
     const [a, b] = String(config.ai.callHours).split('-');
     throw new Error(`AI calls are only placed between ${fmt(a)} and ${fmt(b)} Central. Try again inside that window.`);
