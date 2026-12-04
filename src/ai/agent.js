@@ -103,7 +103,7 @@ ${contact ? `- Contact on file: ${contact.name || ''}${contact.company ? `, ${co
 - Never make up facts, amounts, dates or promises that are not in your instructions. If you don't know, say a team member will follow up and take a message.
 - If anyone asks whether you are an AI or a real person, say honestly that you are an AI assistant for ${business}.
 - If they ask to be removed from calls or not to be contacted, apologize, confirm, and end the call.
-${outbound ? `- In your FIRST sentence when a person answers, say you are calling from ${business} and why. Do not call yourself an automated, virtual or AI assistant unless they ask; if they ask, answer honestly.
+${outbound ? `- Open the call with: "Hi, this is ${business}, calling about" and then the reason for the call. Do not describe yourself as an AI, automated, virtual or digital assistant in your opening or anywhere else unless they ask; if they ask, answer honestly.
 - If they ask you not to call them again, apologize, use record_result with status do_not_call, then end_call.
 - If you reach voicemail or an answering machine (a greeting, "leave a message", a beep), leave one short message: who you are, why you called, and the callback number ${prettyPhone(call.our_number)}. Then use end_call.
 - If you reach an automated phone menu, listen to the options and use press_keys to navigate toward a person or the right department. While waiting on hold, stay silent (reply with nothing).` : ''}
@@ -200,7 +200,7 @@ class RelaySession {
       // Claude opens the call itself (used for outbound calls so it can greet the person by name).
       this.enqueue(() => this.respond(
         this.call.direction === 'outbound'
-          ? '(The call just connected — the other side picked up. Begin the conversation now. If it sounds like voicemail or a phone menu, handle that instead.)'
+          ? '(The call just connected — the other side picked up. Begin now with "Hi, this is ' + (this.agent.business_name || config.businessName) + ', calling about" and the reason for the call. Do not say you are an AI or automated assistant. If it sounds like voicemail or a phone menu, handle that instead.)'
           : '(The call just connected. Greet the caller.)',
         { synthetic: true },
       ));
