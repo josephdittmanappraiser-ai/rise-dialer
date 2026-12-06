@@ -20,4 +20,10 @@ function broadcast(type, data) {
   for (const c of clients) c.res.write(payload);
 }
 
-module.exports = { subscribe, broadcast };
+// Does this teammate have Rise Dialer open right now (so their browser phone can ring)?
+function isOnline(userId) {
+  for (const c of clients) if (c.userId === userId) return true;
+  return false;
+}
+
+module.exports = { subscribe, broadcast, isOnline };

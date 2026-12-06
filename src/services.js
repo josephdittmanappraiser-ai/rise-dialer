@@ -24,7 +24,7 @@ function updateNumber(id, body = {}) {
   if (!current) throw new Error('Phone number not found.');
   const { friendly_name, inbound_mode, assigned_user_id, ai_agent_id, ai_on_no_answer,
     ring_group_enabled, ring_group_user_ids, ring_group_cells, ring_group_extra,
-    forward_to, forward_user_id, tracking_source, forward_whisper, forward_screen, forward_disclosure } = body;
+    forward_to, forward_user_id, tracking_source, forward_whisper, forward_screen, forward_disclosure, ring_first } = body;
   if (inbound_mode && !MODES.includes(inbound_mode)) throw new Error('Bad inbound mode');
   let extra;
   if (ring_group_extra !== undefined) {
@@ -63,6 +63,11 @@ function updateNumber(id, body = {}) {
     if (!a) throw new Error('Create an AI agent first (AI Agents tab), then turn on the AI backup.');
     aiAgentId = a.id;
   }
+  let first;
+  if (ring_first !== undefined) {
+    first = String(ring_first || '').trim() ? e164(ring_first) : null;
+    if (first !== null && !/^\+\d{10,15}$/.test(first)) throw new Error(`"${ring_first}" isn't a valid phone number to ring first.`);
+  }
   const mode = inbound_mode || current.inbound_mode;
   const finalFwd = fwd === undefined ? current.forward_to : fwd;
   if (mode === 'forward' && !finalFwd) throw new Error('Enter the phone number calls should forward to.');
@@ -78,13 +83,14 @@ function updateNumber(id, body = {}) {
     ring_group_extra: extra === undefined ? undefined : JSON.stringify(extra),
     forward_to: fwd,
     forward_user_id: fwdUserId,
+    ring_first: first,
     tracking_source: tracking_source === undefined ? undefined : (String(tracking_source || '').trim() || null),
     forward_whisper: bit(forward_whisper),
     forward_screen: bit(forward_screen),
     forward_disclosure: bit(forward_disclosure),
   }, ['friendly_name', 'inbound_mode', 'assigned_user_id', 'ai_agent_id', 'ai_on_no_answer',
     'ring_group_enabled', 'ring_group_user_ids', 'ring_group_cells', 'ring_group_extra',
-    'forward_to', 'forward_user_id', 'tracking_source', 'forward_whisper', 'forward_screen', 'forward_disclosure']);
+    'forward_to', 'forward_user_id', 'ring_first', 'tracking_source', 'forward_whisper', 'forward_screen', 'forward_disclosure']);
   return listNumbers().find((n) => n.id === current.id);
 }
 

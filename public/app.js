@@ -654,6 +654,9 @@
         <div id="cellsBox">
           <label class="check"><input type="checkbox" name="ring_group_cells" ${n.ring_group_cells ? 'checked' : ''}> <span><strong>Ring cell phones too</strong> — everyone who rings also gets a call on their cell (they press 1 to take it). Calls are recorded and transcribed either way.</span></label>
           <p class="meta" style="margin:2px 0 0">Only teammates with a cell saved (Admin → Team). Teammates with no login always ring on their cell.</p>
+          <label>Ring this phone first</label>
+          <select name="ring_first"><option value="">No preference</option>${users.filter((u) => u.active && u.cell_phone).map((u) => `<option value="${esc(u.cell_phone)}" ${u.cell_phone === n.ring_first ? 'selected' : ''}>${esc(u.name)} — ${esc(fmtPhone(u.cell_phone))}</option>`).join('')}</select>
+          <p class="meta" style="margin:2px 0 0">Phones are dialed one after another, about a second apart — this one goes first so it starts ringing soonest.</p>
         </div>
 
         <div id="oneUser">
@@ -690,7 +693,7 @@
           friendly_name: f.friendly_name, inbound_mode: f.inbound_mode, assigned_user_id: f.assigned_user_id ? Number(f.assigned_user_id) : null,
           ai_agent_id: f.ai_agent_id ? Number(f.ai_agent_id) : null, ai_on_no_answer: !!f.ai_on_no_answer,
           ring_group_enabled: !!f.ring_group_enabled, ring_group_user_ids: rgUsers, ring_group_cells: !!f.ring_group_cells, ring_group_extra: f.ring_group_extra || '',
-          forward_user_id: f.forward_user_id ? Number(f.forward_user_id) : null,
+          forward_user_id: f.forward_user_id ? Number(f.forward_user_id) : null, ring_first: f.ring_first || '',
           forward_to: f.forward_user_id ? undefined : (f.forward_to || ''), tracking_source: f.tracking_source || '',
           forward_whisper: !!f.forward_whisper, forward_screen: !!f.forward_screen, forward_disclosure: !!f.forward_disclosure,
         } });

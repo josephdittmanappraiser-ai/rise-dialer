@@ -83,7 +83,10 @@ sent.legs = []; sent.ended = [];
 tw.placeLeg = async (p) => { sent.legs.push(p); return { sid: 'CL' + sent.legs.length, status: 'queued' }; };
 tw.endCall = async (sid) => { sent.ended.push(sid); };
 tw.removeQueue = async () => {};
-require('../src/ringing').startDelayMs = 0;
+const ringingMod = require('../src/ringing');
+ringingMod.startDelayMs = 0;
+const onlineUsers = new Set([1, 2]); // whose Rise Dialer is open (so their browser phone can ring)
+ringingMod.isOnline = (id) => onlineUsers.has(id);
 const { run } = require('../src/db');
 run("INSERT INTO phone_numbers (number, friendly_name, twilio_sid, inbound_mode) VALUES ('+12545550100', 'Main line', 'PN1', 'ring_all')");
 run("INSERT INTO phone_numbers (number, friendly_name, twilio_sid, inbound_mode) VALUES ('+12545550199', 'AI line', 'PN2', 'ai')");
@@ -276,6 +279,27 @@ const ok = (name) => { passed++; console.log('  ✓', name); };
   await api('/admin/numbers/1', { ring_group_enabled: false, ring_group_cells: false });
   grp = await ringIn({ From: '+15125556668', To: '+12545550100', CallSid: 'CArg3' });
   assert.deepEqual(grp.legs.map((l) => l.to).sort(), ['client:joseph_dittman', 'client:stephanie']); ok('toggle off → back to normal ringing');
+
+  console.log('Faster cell ringing');
+  await api('/admin/numbers/1', { ring_group_cells: true });
+  let fast = await ringIn({ From: '+15125556680', To: '+12545550100', CallSid: 'CAfast1' });
+  const firstApp = fast.legs.findIndex((l) => l.to.startsWith('client:'));
+  assert.ok(firstApp > 0 && fast.legs.slice(0, firstApp).every((l) => !l.to.startsWith('client:')) && fast.legs.slice(firstApp).every((l) => l.to.startsWith('client:'))); ok('cells are dialed before browser apps (they take longer to ring)');
+  assert.equal((await api('/admin/numbers/1', { ring_first: 'not a phone' })).status, 400); ok('bad ring-first number refused');
+  await api('/admin/numbers/1', { ring_first: '254-555-0111' });
+  fast = await ringIn({ From: '+15125556683', To: '+12545550100', CallSid: 'CAfast1b' });
+  assert.equal(fast.legs[0].to, '+12545550111'); ok('"ring this phone first" puts that cell at the front of the line');
+  await api('/admin/numbers/1', { ring_first: '' });
+  onlineUsers.delete(2);
+  fast = await ringIn({ From: '+15125556681', To: '+12545550100', CallSid: 'CAfast2' });
+  assert.ok(!fast.legs.some((l) => l.to === 'client:stephanie') && fast.legs.some((l) => l.to === '+12545550111')); ok("a teammate's app isn't rung when Rise Dialer isn't open — their cell still rings");
+  onlineUsers.delete(1);
+  await api('/admin/numbers/1', { ring_group_cells: false });
+  run("UPDATE users SET active = 0 WHERE id > 2"); // keep only the two app users for this check
+  fast = await ringIn({ From: '+15125556682', To: '+12545550100', CallSid: 'CAfast3' });
+  assert.equal(fast.legs.length, 0); assert.ok(fast.text.includes('<Record') && !fast.text.includes('<Enqueue')); ok('no phone can ring → straight to voicemail (no 30-second wait)');
+  run("UPDATE users SET active = 1 WHERE id > 2");
+  onlineUsers.add(1); onlineUsers.add(2);
 
   console.log('AI agent — inbound AI line');
   const aiIn = await hook('/twilio/voice/incoming', { From: '+15125551234', To: '+12545550199', CallSid: 'CAai-in' });

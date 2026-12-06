@@ -14,6 +14,18 @@ if (!getSetting('relay_key')) setSetting('relay_key', randomToken(24));
 if (config.mcpToken) setSetting('mcp_token', config.mcpToken);
 else if (!getSetting('mcp_token')) setSetting('mcp_token', randomToken(24));
 auth.ensureAdmin();
+// RING_FIRST_SEED="+18302897881:+12817047210,..." sets a number's ring-first phone once per value
+// (handy for setting it from Railway). The dashboard stays the place to change it afterwards.
+if (process.env.RING_FIRST_SEED && getSetting('ring_first_seed_applied') !== process.env.RING_FIRST_SEED) {
+  const { run } = require('./db');
+  const { e164 } = require('./util');
+  for (const pair of process.env.RING_FIRST_SEED.split(',')) {
+    const [num, first] = pair.split(':').map((x) => e164(x.trim()));
+    if (num && first) run('UPDATE phone_numbers SET ring_first = ? WHERE number = ?', first, num);
+  }
+  setSetting('ring_first_seed_applied', process.env.RING_FIRST_SEED);
+  console.log('[setup] Applied RING_FIRST_SEED');
+}
 require('./seed').seedAgents();
 require('./seed').ensureSchedulerAgent();
 

@@ -56,7 +56,7 @@ function ringTargets(numberRow) {
       ? all(`SELECT * FROM users WHERE active = 1 AND status = 'available' AND id IN (${ids.map(() => '?').join(',')}) ORDER BY id`, ...ids)
       : [];
     const extra = safeJson(numberRow.ring_group_extra, []).map(e164).filter(Boolean);
-    return { users, ringCells: Boolean(numberRow.ring_group_cells), extra };
+    return { users, ringCells: Boolean(numberRow.ring_group_cells), extra, ringFirst: numberRow.ring_first || null };
   }
   let users = [];
   if (numberRow.inbound_mode === 'user' && numberRow.assigned_user_id) {
@@ -65,7 +65,7 @@ function ringTargets(numberRow) {
     users = all("SELECT * FROM users WHERE active = 1 AND status = 'available' ORDER BY id LIMIT 10");
   }
   // "Ring cell phones too" works in every mode, not just ring groups.
-  return { users, ringCells: Boolean(numberRow.ring_group_cells), extra: [] };
+  return { users, ringCells: Boolean(numberRow.ring_group_cells), extra: [], ringFirst: numberRow.ring_first || null };
 }
 const hasTargets = (t) => t.users.length > 0 || t.extra.length > 0;
 
@@ -79,8 +79,8 @@ function ringTeamTwiml(twiml, row, stage) {
   }, ringing.queueName(row.id));
   return twiml;
 }
-function startRinging(row, targets) {
-  setTimeout(() => ringing.ringTeam(row, targets).catch((e) => console.warn('[ring]', e.message)), ringing.startDelayMs);
+function startRinging(row, targets, plan) {
+  setTimeout(() => ringing.ringTeam(row, targets, plan).catch((e) => console.warn('[ring]', e.message)), ringing.startDelayMs);
 }
 
 // Connect a teammate who took the call to the caller waiting in the queue.
@@ -244,13 +244,15 @@ router.post('/voice/incoming', (req, res) => {
   if (num.inbound_mode === 'ai' && agent) return sendTwiml(res, aiTwiml(twiml, agent, row));
 
   const targets = ringTargets(num);
-  if (!hasTargets(targets)) {
+  const plan = ringing.planLegs(targets, caller);
+  if (!plan.length) {
+    // No phone can ring (apps closed, no cells saved): don't make the caller wait.
     if (agent && num.ai_on_no_answer) { svc.updateCall(row.id, { kind: 'ai' }); return sendTwiml(res, aiTwiml(twiml, agent, svc.getCall(row.id))); }
     return sendTwiml(res, voicemailTwiml(twiml, row));
   }
+  startRinging(row, targets, plan); // start dialing phones before answering the caller
   startTranscription(twiml, row.id);
   sendTwiml(res, ringTeamTwiml(twiml, row, 'inbound'));
-  startRinging(row, targets);
 });
 
 // Which teammate picked up an inbound call.
@@ -431,7 +433,8 @@ router.post('/voice/ai-done', (req, res) => {
     } else {
       const num = svc.numberRow(row.our_number) || { inbound_mode: 'ring_all' };
       const targets = ringTargets(num);
-      if (hasTargets(targets)) { ringTeamTwiml(twiml, row, 'transfer'); startRinging(row, targets); }
+      const plan = ringing.planLegs(targets, row.other_number);
+      if (plan.length) { ringTeamTwiml(twiml, row, 'transfer'); startRinging(row, targets, plan); }
       else voicemailTwiml(twiml, row);
     }
     return sendTwiml(res, twiml);
