@@ -361,6 +361,77 @@ const ok = (name) => { passed++; console.log('  ✓', name); };
   const bridge = await hook(`/twilio/voice/bridge?callId=${c2c.data.id}`, {});
   assert.ok(bridge.text.includes('<Number>+15125551234</Number>') && bridge.text.includes('callerId="+12545550100"')); ok('then bridges to the other person from the business line');
 
+  console.log('Forwarding / tracking numbers');
+  run("INSERT INTO phone_numbers (number, friendly_name, twilio_sid, inbound_mode) VALUES ('+12545550150', 'Google Ads line', 'PN3', 'ring_all')");
+  const tracking = require('../src/tracking');
+  tracking.finishDelayMs = 50;
+  let fw = await api('/admin/numbers/3', { inbound_mode: 'forward' });
+  assert.equal(fw.status, 400); assert.ok(fw.data.error.includes('forward to')); ok('forward mode needs a number to forward to');
+  fw = await api('/admin/numbers/3', { inbound_mode: 'forward', forward_to: '(254) 555-0100' });
+  assert.equal(fw.status, 400); assert.ok(fw.data.error.includes('loop')); ok('forwarding to one of our own numbers is refused');
+  fw = await api('/admin/numbers/3', { inbound_mode: 'forward', forward_to: 'my cell' });
+  assert.equal(fw.status, 400); assert.ok(fw.data.error.includes("isn't a valid phone number")); ok('invalid forward number refused');
+  fw = await api('/admin/numbers/3', { inbound_mode: 'forward', forward_to: '254-555-0123', tracking_source: 'Google Ads', forward_whisper: true, forward_screen: false, forward_disclosure: true });
+  assert.equal(fw.status, 200, JSON.stringify(fw.data)); assert.equal(fw.data.forward_to, '+12545550123'); assert.equal(fw.data.tracking_source, 'Google Ads'); ok('number set to forward with a tracking source');
+
+  const fin = await hook('/twilio/voice/incoming', { From: '+13615550142', To: '+12545550150', CallSid: 'CAfwd1' });
+  assert.ok(fin.text.includes('This call may be recorded')); ok('caller hears the recording notice');
+  assert.ok(/<Start><Transcription [^>]*track="both_tracks"[^>]*\/twilio\/voice\/transcription\?callId=\d+/.test(fin.text) || /<Start><Transcription [^>]*\/twilio\/voice\/transcription\?callId=\d+[^>]*track="both_tracks"/.test(fin.text)); ok('live transcription of both sides starts');
+  assert.ok(fin.text.indexOf('may be recorded') < fin.text.indexOf('<Start>')); ok('recording notice is not in the transcript (transcription starts after it)');
+  assert.ok(fin.text.includes('callerId="+13615550142"') && fin.text.includes('+12545550123</Number>')); ok('rings the forward-to phone showing the real caller ID');
+  assert.ok(fin.text.includes('record="record-from-answer-dual"')); ok('forwarded call is recorded');
+  assert.ok(!fin.text.includes('<Client')); ok('team browser phones do not ring');
+  assert.ok(/\/twilio\/voice\/whisper\?callId=\d+&amp;screen=0/.test(fin.text)); ok('whisper plays to the person answering');
+  const fRow = (await api('/calls?source=Google')).data.find((c) => c.call_sid === 'CAfwd1');
+  assert.ok(fRow); assert.equal(fRow.kind, 'forward'); assert.equal(fRow.tracking_source, 'Google Ads'); assert.equal(fRow.forwarded_to, '+12545550123'); ok('call logged as forwarded, with source + forward-to');
+  assert.equal((await api('/calls?our=2545550150')).data.length, 1); ok('calls can be filtered by our number');
+
+  const wh = await hook(`/twilio/voice/whisper?callId=${fRow.id}&screen=0`, {});
+  assert.ok(wh.text.includes('Google Ads call from 361 555-0142') && !wh.text.includes('<Gather') && !wh.text.includes('Hangup')); ok('whisper says the source + caller, then connects');
+  const whs = await hook(`/twilio/voice/whisper?callId=${fRow.id}&screen=1`, {});
+  assert.ok(whs.text.includes('<Gather') && whs.text.includes('Press 1') && whs.text.includes('<Hangup')); ok('press-1 option screens out voicemail');
+
+  const tx = (seq, track, text, ts, final = 'true') => hook(`/twilio/voice/transcription?callId=${fRow.id}`, {
+    CallSid: 'CAfwd1', TranscriptionSid: 'GT1', TranscriptionEvent: 'transcription-content', SequenceId: String(seq), Track: track, Final: final,
+    TranscriptionData: JSON.stringify({ transcript: text, confidence: 0.98 }), Timestamp: ts,
+  });
+  await hook(`/twilio/voice/transcription?callId=${fRow.id}`, { CallSid: 'CAfwd1', TranscriptionEvent: 'transcription-started', SequenceId: '1', Timestamp: '2026-12-05T18:00:00.000Z' });
+  await tx(3, 'inbound_track', 'Hi, I saw your ad. My roof got hit by hail last week.', '2026-12-05T18:00:05.000Z');
+  await tx(2, 'outbound_track', 'Rise Public Adjusting, this is Joseph.', '2026-12-05T18:00:02.000Z');
+  await tx(4, 'outbound_track', 'Sorry to hear that, what', '2026-12-05T18:00:07.000Z', 'false');
+  await tx(5, 'outbound_track', 'Sorry to hear that. What is the address?', '2026-12-05T18:00:08.000Z');
+  let live = (await api('/calls/' + fRow.id)).data;
+  assert.equal(live.transcript.length, 3); ok('final sentences saved, partial results ignored');
+  assert.equal(live.transcript[0].role, 'team'); assert.ok(live.transcript[0].text.startsWith('Rise Public')); assert.equal(live.transcript[1].role, 'caller'); ok('transcript in spoken order with who said what');
+  await hook(`/twilio/voice/dial-done?callId=${fRow.id}&stage=forward`, { DialCallStatus: 'completed', DialCallDuration: '184' });
+  await hook('/twilio/voice/recording', { CallSid: 'CAfwd1', RecordingStatus: 'completed', RecordingSid: 'REfwd1', RecordingUrl: 'https://api.twilio.com/rec/REfwd1' });
+  aiRequests.length = 0;
+  await hook(`/twilio/voice/transcription?callId=${fRow.id}`, { CallSid: 'CAfwd1', TranscriptionEvent: 'transcription-stopped', SequenceId: '6', Timestamp: '2026-12-05T18:03:10.000Z' });
+  await sleep(400);
+  live = (await api('/calls/' + fRow.id)).data;
+  assert.equal(live.status, 'completed'); assert.equal(live.duration, 184); assert.ok(live.has_recording); ok('answered call saved with length + recording');
+  assert.ok(live.summary && live.summary.length > 10); ok('Claude summary saved when the call ends');
+  const sumReq = aiRequests.find((r) => !r.stream);
+  assert.ok(sumReq.messages[0].content.includes('"Google Ads" tracking line') && sumReq.messages[0].content.includes('Our side (person who answered): Rise Public Adjusting')); ok('summary knows the source and who said what');
+
+  // Missed: nobody answers the forwarded phone → our voicemail, live transcript stopped
+  await hook('/twilio/voice/incoming', { From: '+13615550143', To: '+12545550150', CallSid: 'CAfwd2' });
+  const fRow2 = (await api('/calls')).data.find((c) => c.call_sid === 'CAfwd2');
+  const fMiss = await hook(`/twilio/voice/dial-done?callId=${fRow2.id}&stage=forward`, { DialCallStatus: 'no-answer' });
+  assert.ok(fMiss.text.includes(`<Stop><Transcription name="rise-call-${fRow2.id}"/></Stop>`) && fMiss.text.includes('<Record')); ok('missed forwarded call → transcript stops, caller gets voicemail');
+  aiRequests.length = 0;
+  await hook(`/twilio/voice/transcription?callId=${fRow2.id}`, { CallSid: 'CAfwd2', TranscriptionEvent: 'transcription-stopped', SequenceId: '2' });
+  await sleep(200);
+  assert.equal((await api('/calls/' + fRow2.id)).data.status, 'missed'); assert.ok(!aiRequests.some((r) => !r.stream)); ok('missed call stays "missed" with no made-up summary');
+
+  // Options: press-1 on, recording notice off
+  await api('/admin/numbers/3', { forward_screen: true, forward_disclosure: false });
+  const fin3 = await hook('/twilio/voice/incoming', { From: '+13615550144', To: '+12545550150', CallSid: 'CAfwd3' });
+  assert.ok(!fin3.text.includes('may be recorded') && /whisper\?callId=\d+&amp;screen=1/.test(fin3.text)); ok('options respected (no notice, press 1 required)');
+  await api('/admin/numbers/3', { forward_whisper: false, forward_screen: false });
+  const fin4 = await hook('/twilio/voice/incoming', { From: '+13615550145', To: '+12545550150', CallSid: 'CAfwd4' });
+  assert.ok(!fin4.text.includes('whisper') && fin4.text.includes('<Number>+12545550123</Number>')); ok('no whisper → straight through');
+
   console.log('Claude connector (MCP)');
   const settings = (await api('/admin/settings')).data;
   const token = settings.mcp_url.split('/mcp/')[1];
@@ -390,6 +461,13 @@ const ok = (name) => { passed++; console.log('  ✓', name); };
   assert.equal(JSON.parse(r.content[0].text).do_not_call, false); ok('Claude can take a number off the do-not-call list');
   r = await callTool('send_text', { to: '5125551234', body: 'x', from: '+19998887777' });
   assert.ok(r.isError); ok('tool errors come back cleanly');
+  r = await callTool('list_calls', { kind: 'forward', source: 'google' });
+  const fwdCalls = JSON.parse(r.content[0].text);
+  assert.ok(fwdCalls.length >= 1 && fwdCalls.every((c) => c.tracking_source === 'Google Ads' && c.forwarded_to === '+12545550123')); ok('Claude lists tracked calls by source');
+  r = await callTool('set_call_forwarding', { number: '(254) 555-0100', forward_to: '254-555-0124', tracking_source: 'Website' });
+  assert.ok(!r.isError, JSON.stringify(r)); assert.equal(JSON.parse(r.content[0].text).inbound_mode, 'forward'); ok('Claude turns a number into a tracking line');
+  r = await callTool('set_call_forwarding', { number: '(254) 555-0100', enabled: false });
+  assert.equal(JSON.parse(r.content[0].text).inbound_mode, 'ring_all'); ok('Claude switches it back to ringing the team');
 
   console.log('Dashboard');
   const html = await (await fetch(base + '/')).text();

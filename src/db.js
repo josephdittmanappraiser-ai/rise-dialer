@@ -127,6 +127,26 @@ addColumn('calls', 'result', 'TEXT');                                  // JSON f
 addColumn('contacts', 'do_not_call', 'INTEGER NOT NULL DEFAULT 0');
 addColumn('contacts', 'do_not_call_at', 'TEXT');
 addColumn('ai_agents', 'business_name', 'TEXT');                       // who the agent says it calls for
+// Call forwarding / tracking numbers (CallRail-style): a number that forwards every call to another
+// phone, while the app records, transcribes and logs it under a tracking source (e.g. "Google Ads").
+addColumn('phone_numbers', 'forward_to', 'TEXT');                      // E.164 number calls are sent to
+addColumn('phone_numbers', 'tracking_source', 'TEXT');                 // label shown on every call, e.g. "Google Ads"
+addColumn('phone_numbers', 'forward_whisper', 'INTEGER NOT NULL DEFAULT 1');    // tell the person answering where the call came from
+addColumn('phone_numbers', 'forward_screen', 'INTEGER NOT NULL DEFAULT 0');     // they must press 1 (so their voicemail can't take it)
+addColumn('phone_numbers', 'forward_disclosure', 'INTEGER NOT NULL DEFAULT 1'); // caller hears "this call may be recorded"
+addColumn('calls', 'tracking_source', 'TEXT');
+addColumn('calls', 'forwarded_to', 'TEXT');
+db.exec(`
+CREATE TABLE IF NOT EXISTS call_transcript_parts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  call_id INTEGER NOT NULL REFERENCES calls(id) ON DELETE CASCADE,
+  seq INTEGER,
+  role TEXT NOT NULL,             -- caller | team
+  text TEXT NOT NULL,
+  at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_transcript_parts_call ON call_transcript_parts(call_id);
+`);
 
 // ---- tiny helpers -------------------------------------------------------
 const stmtCache = new Map();

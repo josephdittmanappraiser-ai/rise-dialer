@@ -97,6 +97,75 @@ function dialTeam(twiml, { callerId, targets, callRow, stage }) {
   return twiml;
 }
 
+// ---- Forwarding / tracking numbers -------------------------------------
+// The call goes straight to an outside phone (e.g. a cell). We record it and transcribe both
+// sides live, so it shows up in the call log with a transcript and summary like any other call.
+const transcriptionName = (callId) => `rise-call-${callId}`;
+
+function forwardTwiml(twiml, num, row, caller) {
+  if (num.forward_disclosure) twiml.say({ voice: 'Polly.Joanna-Neural' }, 'This call may be recorded.');
+  twiml.start().transcription({
+    name: transcriptionName(row.id),
+    statusCallbackUrl: tw.url(`/twilio/voice/transcription?callId=${row.id}`),
+    track: 'both_tracks',
+    transcriptionEngine: 'deepgram',
+    speechModel: 'nova-3',
+    partialResults: 'false',
+    inboundTrackLabel: 'caller',
+    outboundTrackLabel: 'answered',
+  });
+  const dial = twiml.dial({
+    timeout: 30,
+    answerOnBridge: true,
+    callerId: caller, // the person answering sees who is really calling
+    action: tw.url(`/twilio/voice/dial-done?callId=${row.id}&stage=forward`),
+    ...(config.recordCalls ? { record: 'record-from-answer-dual', recordingStatusCallback: tw.url('/twilio/voice/recording') } : {}),
+  });
+  const announce = num.forward_whisper || num.forward_screen;
+  dial.number(announce
+    ? { url: tw.url(`/twilio/voice/whisper?callId=${row.id}&screen=${num.forward_screen ? 1 : 0}`), method: 'POST' }
+    : {}, num.forward_to);
+  return twiml;
+}
+
+// Played only to the person answering a forwarded call, before they're connected.
+router.post('/voice/whisper', (req, res) => {
+  const twiml = new VoiceResponse();
+  const row = svc.getCall(Number(req.query.callId));
+  const who = row ? (row.contact_name || prettyPhone(row.other_number)).replace(/[()]/g, '') : 'a caller';
+  const what = row && row.tracking_source ? `${row.tracking_source} call` : 'Forwarded call';
+  if (req.query.screen === '1') {
+    const gather = twiml.gather({
+      numDigits: 1, timeout: 8,
+      action: tw.url(`/twilio/voice/screen-result?callId=${req.query.callId || ''}`), method: 'POST',
+    });
+    gather.say({ voice: 'Polly.Joanna-Neural' }, `${what} from ${who}. Press 1 to take it.`);
+    twiml.hangup(); // no key → their voicemail can't grab it; the caller goes to our voicemail instead
+  } else {
+    twiml.say({ voice: 'Polly.Joanna-Neural' }, `${what} from ${who}.`);
+  }
+  sendTwiml(res, twiml);
+});
+
+// Live transcription: Twilio posts each finished sentence, then "stopped" when the call ends.
+router.post('/voice/transcription', (req, res) => {
+  const callId = Number(req.query.callId);
+  const b = req.body;
+  const row = callId ? svc.getCall(callId) : svc.callBySid(b.CallSid);
+  if (row) {
+    if (b.TranscriptionEvent === 'transcription-content' && String(b.Final) === 'true') {
+      const data = safeJson(b.TranscriptionData, {}) || {};
+      const role = /outbound|answered/i.test(String(b.Track || '')) ? 'team' : 'caller';
+      svc.addTranscriptPart(row.id, { seq: b.SequenceId, role, text: data.transcript, at: b.Timestamp });
+    } else if (b.TranscriptionEvent === 'transcription-stopped') {
+      require('../tracking').scheduleFinish(row.id);
+    } else if (b.TranscriptionEvent === 'transcription-error') {
+      console.warn('[tracking] transcription error', b.TranscriptionErrorCode, b.TranscriptionError);
+    }
+  }
+  res.sendStatus(204);
+});
+
 // ---- Browser phone: outbound calls -----------------------------------
 router.post('/voice/client', (req, res) => {
   const twiml = new VoiceResponse();
@@ -136,12 +205,15 @@ router.post('/voice/incoming', (req, res) => {
   let agent = num.ai_agent_id ? get('SELECT * FROM ai_agents WHERE id = ? AND active = 1', num.ai_agent_id) : null;
   if (!agent && num.inbound_mode === 'ai') agent = svc.findAgent(); // AI line with no agent picked: use the first active one
 
+  const forwarding = num.inbound_mode === 'forward' && Boolean(num.forward_to);
   const row = svc.createCallRow({
-    call_sid: req.body.CallSid, direction: 'inbound', kind: num.inbound_mode === 'ai' && agent ? 'ai' : 'human',
+    call_sid: req.body.CallSid, direction: 'inbound', kind: forwarding ? 'forward' : num.inbound_mode === 'ai' && agent ? 'ai' : 'human',
     from_number: caller, to_number: ourNum, our_number: ourNum, other_number: caller,
     ai_agent_id: agent?.id, status: 'ringing',
+    tracking_source: num.tracking_source || null, forwarded_to: forwarding ? num.forward_to : null,
   });
 
+  if (forwarding) return sendTwiml(res, forwardTwiml(twiml, num, row, caller));
   if (num.inbound_mode === 'ai' && agent) return sendTwiml(res, aiTwiml(twiml, agent, row));
 
   const targets = ringTargets(num);
@@ -203,10 +275,12 @@ router.post('/voice/dial-done', (req, res) => {
     return sendTwiml(res, twiml);
   }
 
-  if (stage === 'inbound' || stage === 'transfer') {
+  if (stage === 'inbound' || stage === 'transfer' || stage === 'forward') {
     const num = svc.numberRow(row.our_number);
     const agent = num && num.ai_agent_id ? get('SELECT * FROM ai_agents WHERE id = ? AND active = 1', num.ai_agent_id) : null;
-    if (stage === 'inbound' && agent && num.ai_on_no_answer) {
+    // A forwarded call nobody took: stop the live transcript (the AI or voicemail keeps its own record).
+    if (stage === 'forward') twiml.stop().transcription({ name: transcriptionName(row.id) });
+    if ((stage === 'inbound' || stage === 'forward') && agent && num.ai_on_no_answer) {
       svc.updateCall(row.id, { kind: 'ai', ai_agent_id: agent.id });
       return sendTwiml(res, aiTwiml(twiml, agent, svc.getCall(row.id)));
     }

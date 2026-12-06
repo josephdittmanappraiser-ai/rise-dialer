@@ -14,6 +14,7 @@ Your own JustCall-style phone system, built on Twilio, with Claude running the A
 - **Inspection scheduling calls.** The "Inspection scheduler" agent calls homeowners to confirm or reschedule appraisal inspections. It says it's an automated assistant for Texas Insurance Appraisals, offers only the backup times you give it, and saves a result on every call (confirmed, new time agreed, wants to reschedule, left voicemail, wrong number, do not call, needs a person) that Claude can read and put on the calendar.
 - **Calling safeguards.** Anyone who asks not to be called goes on a do-not-call list, and AI calls to them are refused. Outbound AI calls are only placed between 8 AM and 9 PM Central (change with `AI_CALL_HOURS`, e.g. `9-20`).
 - **Voicemail.** It's recorded and transcribed, and you get a Slack alert if you turn that on.
+- **Tracking / forwarding numbers (like CallRail).** Set any number to *Forward to another phone*. Every call rings that phone (a cell, an office line), and the app still records it, transcribes both sides live, writes a Claude summary, and saves it in Calls under a tracking source such as "Google Ads" or "Yard sign". Options: the person answering hears where the call came from, they can be required to press 1 (so a cell's voicemail can't grab the call; missed calls go to Rise Dialer voicemail or the AI backup), and callers can hear "This call may be recorded" first.
 - **Claude connector (MCP).** Add one link in Claude and you can say things like *"text Maria that the award is signed"*, *"have the AI call these 5 insureds about unsigned iink requests"*, *"what did the AI calls today say?"* or *"ring my cell and connect me to Jacob"*.
 
 ---
@@ -73,6 +74,9 @@ Create a key at console.anthropic.com (API Keys) and add a few dollars of credit
 | Ring everyone available | Rings every teammate set to *Available* (in the browser, plus their cell if "ring my cell" is on) for 25 seconds. Then it goes to the AI backup or voicemail. |
 | Ring one person | Same, but only rings the assigned person. |
 | AI agent answers | The AI picks up every call. It can transfer to the team or to a set number. |
+| Forward to another phone | Rings an outside phone for 30 seconds, showing the real caller's number. The call is recorded, transcribed (both sides, live), summarized and logged with its tracking source. If nobody answers, it goes to the AI backup or voicemail. |
+
+**Setting up a tracking number:** Admin → **Buy a number** (or Sync one you already have), then choose **Forward to another phone**, enter the phone to ring and a tracking source. Use a different number for each ad, website or sign you want to measure, and filter Calls by **Tracked / forwarded**. You can also ask Claude: *"make 254-555-0150 forward to my cell and label it Google Ads"*.
 
 Click your status in the bottom-left corner to switch between Available and Away. Away skips you on team calls.
 
@@ -80,13 +84,14 @@ Click your status in the bottom-left corner to switch between Available and Away
 - Phone number: about $1.15/month (local) or $2.15/month (toll-free)
 - Human calls: about $0.014/min outbound and $0.0085/min inbound, plus about $0.004/min for the browser leg. Recording is $0.0025/min.
 - AI calls: ConversationRelay is $0.07/min, which includes speech-to-text and the ElevenLabs voice. Add the phone minute and roughly $0.005–0.01/min for Claude Haiku, for about **$0.09–0.10 per AI minute** all in.
+- Forwarded (tracking) calls: the inbound minute plus the outbound minute to the forward-to phone (about $0.0225/min together), plus recording, plus Twilio's live transcription (check Twilio's current Voice pricing page; it's billed per minute for each side of the call)
 - Texts: about $0.0083 per segment plus carrier fees
 - Railway: about $5–20/month
 
 ## Local testing
 ```
 npm install
-npm test        # 57 end-to-end checks with a fake Twilio + fake Claude
+npm test        # 109 end-to-end checks with a fake Twilio + fake Claude
 npm run demo    # dashboard with sample data at http://localhost:3333 (joseph@demo.com / password123)
 ```
 

@@ -15,6 +15,58 @@ function listNumbers() {
 }
 function numberRow(number) { return get('SELECT * FROM phone_numbers WHERE number = ?', e164(number)); }
 
+// Change how a number handles calls. Used by the dashboard and the Claude connector.
+const MODES = ['user', 'ring_all', 'ai', 'forward'];
+const bit = (v) => (v === undefined ? undefined : (v ? 1 : 0));
+function updateNumber(id, body = {}) {
+  const current = get('SELECT * FROM phone_numbers WHERE id = ?', Number(id));
+  if (!current) throw new Error('Phone number not found.');
+  const { friendly_name, inbound_mode, assigned_user_id, ai_agent_id, ai_on_no_answer,
+    ring_group_enabled, ring_group_user_ids, ring_group_cells, ring_group_extra,
+    forward_to, tracking_source, forward_whisper, forward_screen, forward_disclosure } = body;
+  if (inbound_mode && !MODES.includes(inbound_mode)) throw new Error('Bad inbound mode');
+  let extra;
+  if (ring_group_extra !== undefined) {
+    const list = Array.isArray(ring_group_extra) ? ring_group_extra : String(ring_group_extra || '').split(/[\n,;]+/);
+    extra = list.map((s) => String(s).trim()).filter(Boolean).map((s) => {
+      const n = e164(s);
+      if (!/^\+\d{10,15}$/.test(n)) throw new Error(`"${s}" isn't a valid phone number.`);
+      return n;
+    });
+  }
+  const userIds = ring_group_user_ids === undefined ? undefined : (Array.isArray(ring_group_user_ids) ? ring_group_user_ids : []).map(Number).filter(Boolean);
+  if (ring_group_enabled && userIds && !userIds.length && (!extra || !extra.length)) throw new Error('Pick at least one teammate or extra number for the ring group.');
+
+  let fwd;
+  if (forward_to !== undefined) {
+    fwd = String(forward_to || '').trim() ? e164(forward_to) : null;
+    if (fwd !== null && !/^\+\d{10,15}$/.test(fwd)) throw new Error(`"${forward_to}" isn't a valid phone number to forward to.`);
+    if (fwd && get('SELECT id FROM phone_numbers WHERE number = ?', fwd)) throw new Error('Forward to an outside phone (like a cell), not one of your own Rise Dialer numbers — that would loop.');
+  }
+  const mode = inbound_mode || current.inbound_mode;
+  const finalFwd = fwd === undefined ? current.forward_to : fwd;
+  if (mode === 'forward' && !finalFwd) throw new Error('Enter the phone number calls should forward to.');
+
+  update('phone_numbers', current.id, {
+    friendly_name, inbound_mode,
+    assigned_user_id: assigned_user_id === undefined ? undefined : (assigned_user_id || null),
+    ai_agent_id: ai_agent_id === undefined ? undefined : (ai_agent_id || null),
+    ai_on_no_answer: bit(ai_on_no_answer),
+    ring_group_enabled: bit(ring_group_enabled),
+    ring_group_user_ids: userIds === undefined ? undefined : JSON.stringify(userIds),
+    ring_group_cells: bit(ring_group_cells),
+    ring_group_extra: extra === undefined ? undefined : JSON.stringify(extra),
+    forward_to: fwd,
+    tracking_source: tracking_source === undefined ? undefined : (String(tracking_source || '').trim() || null),
+    forward_whisper: bit(forward_whisper),
+    forward_screen: bit(forward_screen),
+    forward_disclosure: bit(forward_disclosure),
+  }, ['friendly_name', 'inbound_mode', 'assigned_user_id', 'ai_agent_id', 'ai_on_no_answer',
+    'ring_group_enabled', 'ring_group_user_ids', 'ring_group_cells', 'ring_group_extra',
+    'forward_to', 'tracking_source', 'forward_whisper', 'forward_screen', 'forward_disclosure']);
+  return listNumbers().find((n) => n.id === current.id);
+}
+
 function pickFromNumber(requested, user) {
   if (requested) {
     const n = numberRow(requested);
@@ -145,10 +197,11 @@ function upsertAgent({ id, name, greeting, instructions, voice, transfer_number,
 // ---- calls --------------------------------------------------------------
 function createCallRow(fields) {
   const r = run(
-    `INSERT INTO calls (call_sid, direction, kind, from_number, to_number, our_number, other_number, user_id, ai_agent_id, ai_context, status)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO calls (call_sid, direction, kind, from_number, to_number, our_number, other_number, user_id, ai_agent_id, ai_context, status, tracking_source, forwarded_to)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     fields.call_sid || null, fields.direction, fields.kind || 'human', fields.from_number || null, fields.to_number || null,
     fields.our_number || null, fields.other_number || null, fields.user_id || null, fields.ai_agent_id || null, fields.ai_context || null, fields.status || 'initiated',
+    fields.tracking_source || null, fields.forwarded_to || null,
   );
   const row = getCall(Number(r.lastInsertRowid));
   broadcast('call', row);
@@ -156,7 +209,7 @@ function createCallRow(fields) {
 }
 
 function updateCall(id, fields) {
-  update('calls', id, fields, ['call_sid', 'status', 'duration', 'recording_sid', 'recording_url', 'voicemail', 'transcript', 'summary', 'outcome', 'notes', 'ended_at', 'user_id', 'ai_agent_id', 'result']);
+  update('calls', id, fields, ['call_sid', 'kind', 'status', 'duration', 'recording_sid', 'recording_url', 'voicemail', 'transcript', 'summary', 'outcome', 'notes', 'ended_at', 'user_id', 'ai_agent_id', 'result']);
   const row = getCall(id);
   broadcast('call', row);
   return row;
@@ -172,11 +225,13 @@ function getCall(id) {
 }
 function callBySid(sid) { const r = get('SELECT id FROM calls WHERE call_sid = ?', sid); return r ? getCall(r.id) : null; }
 
-function listCalls({ limit = 50, direction, kind, number, since, userId } = {}) {
+function listCalls({ limit = 50, direction, kind, number, ourNumber, source, since, userId } = {}) {
   const where = []; const p = [];
   if (direction) { where.push('c.direction = ?'); p.push(direction); }
   if (kind) { where.push('c.kind = ?'); p.push(kind); }
   if (number) { where.push('c.other_number = ?'); p.push(e164(number)); }
+  if (ourNumber) { where.push('c.our_number = ?'); p.push(e164(ourNumber)); }
+  if (source) { where.push('c.tracking_source LIKE ?'); p.push(`%${source}%`); }
   if (since) { where.push('c.started_at >= ?'); p.push(since); }
   if (userId) { where.push('c.user_id = ?'); p.push(userId); }
   const rows = all(`SELECT c.id FROM calls c ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY c.started_at DESC, c.id DESC LIMIT ?`, ...p, limit);
@@ -185,6 +240,20 @@ function listCalls({ limit = 50, direction, kind, number, since, userId } = {}) 
     delete c.transcript; // keep lists light
     return c;
   });
+}
+
+// ---- live transcripts of forwarded calls -----------------------------------
+// Twilio sends one finished sentence at a time, per side of the call. Order is only guaranteed
+// within one side, so we sort the whole conversation by timestamp.
+function transcriptFor(callId) {
+  return all('SELECT role, text, at FROM call_transcript_parts WHERE call_id = ? ORDER BY at, seq, id', callId);
+}
+function addTranscriptPart(callId, { seq, role, text, at }) {
+  const t = String(text || '').trim();
+  if (!t) return null;
+  run('INSERT INTO call_transcript_parts (call_id, seq, role, text, at) VALUES (?, ?, ?, ?, ?)',
+    callId, Number.isFinite(Number(seq)) ? Number(seq) : null, role, t, at || new Date().toISOString());
+  return updateCall(callId, { transcript: JSON.stringify(transcriptFor(callId)) });
 }
 
 async function startAiCall({ agent: agentRef, to, from, context, user }) {
@@ -241,7 +310,7 @@ function findUser(ref) {
 }
 
 module.exports = {
-  listNumbers, numberRow, pickFromNumber,
+  listNumbers, numberRow, pickFromNumber, updateNumber, transcriptFor, addTranscriptPart,
   contactByPhone, searchContacts, upsertContact, setDoNotCall, isDoNotCall, withinCallHours,
   sendText, decorateMessage, listThreads, getThread,
   listAgents, findAgent, upsertAgent,

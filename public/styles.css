@@ -101,6 +101,8 @@ table.list tr:last-child td { border-bottom: 0; }
 .tag.ai { background: var(--ai-soft); color: var(--ai); }
 .tag.miss { background: var(--stop-soft); color: var(--stop); }
 .tag.ok { background: var(--go-soft); color: var(--go); }
+.tag.fwd { background: #fff4e0; color: #9a5b00; }
+.tag.src { background: #eef0f3; color: var(--ink-2); font-weight: 600; }
 .filters { display: flex; gap: 6px; }
 .filters button { border: 1px solid var(--line); background: #fff; border-radius: 999px; padding: 5px 12px; cursor: pointer; font-size: 12px; font-weight: 600; color: var(--ink-2); }
 .filters button.active { background: var(--ink); color: #fff; border-color: var(--ink); }
@@ -169,6 +171,7 @@ table.list tr:last-child td { border-bottom: 0; }
 .transcript .t { padding: 8px 12px; border-radius: 10px; max-width: 85%; line-height: 1.4; }
 .transcript .t.agent { background: var(--ai-soft); align-self: flex-start; }
 .transcript .t.caller { background: #eef0f3; align-self: flex-end; }
+.transcript .t.team { background: var(--accent-soft); align-self: flex-start; }
 .transcript .who { font-size: 11px; font-weight: 700; color: var(--ink-3); display: block; margin-bottom: 2px; }
 audio { width: 100%; margin-top: 8px; }
 

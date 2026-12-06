@@ -117,16 +117,23 @@ ${call.ai_context ? `\n# About this specific call\n${call.ai_context}` : ''}`;
 const SUMMARY_PROMPT = `You summarize business phone calls for the owner. Read the transcript and reply with ONLY a JSON object:
 {"summary": "2-3 plain sentences: who it was, what was discussed, what was agreed", "outcome": "a 2-6 word result label", "follow_up": "the next action the team must take, or empty string"}`;
 
+const SPEAKER = { agent: 'AI agent', team: 'Our side (person who answered)', caller: 'Other person' };
+
 async function summarizeCall(transcript, call) {
   const client = anthropic();
   if (!client || !transcript.length) return null;
-  const text = transcript.map((t) => `${t.role === 'agent' ? 'AI agent' : 'Other person'}: ${t.text}`).join('\n');
+  const text = transcript.map((t) => `${SPEAKER[t.role] || 'Other person'}: ${t.text}`).join('\n');
+  const about = [
+    `Call direction: ${call.direction}. Number: ${call.other_number}.`,
+    call.tracking_source ? `It came in on the "${call.tracking_source}" tracking line.` : '',
+    call.forwarded_to ? `It was forwarded to ${prettyPhone(call.forwarded_to)}.` : '',
+  ].filter(Boolean).join(' ');
   try {
     const res = await client.messages.create({
       model: config.ai.summaryModel,
       max_tokens: 400,
       system: SUMMARY_PROMPT,
-      messages: [{ role: 'user', content: `Call direction: ${call.direction}. Number: ${call.other_number}.\n\nTranscript:\n${text}` }],
+      messages: [{ role: 'user', content: `${about}\n\nTranscript:\n${text}` }],
     });
     const out = res.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
     const m = out.match(/\{[\s\S]*\}/);
