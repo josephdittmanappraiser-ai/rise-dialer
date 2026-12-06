@@ -131,17 +131,47 @@ async function summarizeCall(transcript, call) {
   try {
     const res = await client.messages.create({
       model: config.ai.summaryModel,
-      max_tokens: 400,
+      max_tokens: 900,
       system: SUMMARY_PROMPT,
       messages: [{ role: 'user', content: `${about}\n\nTranscript:\n${text}` }],
     });
     const out = res.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
     const m = out.match(/\{[\s\S]*\}/);
-    return m ? safeJson(m[0], { summary: out }) : { summary: out };
+    const parsed = m && safeJson(m[0], null);
+    if (parsed) return parsed;
+    // Cut-off or malformed JSON: pull out whatever fields are readable instead of saving raw code.
+    const field = (k) => { const f = out.match(new RegExp(`"${k}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)`)); return f ? f[1].replace(/\\"/g, '"') : ''; };
+    const summary = field('summary');
+    return summary ? { summary, outcome: field('outcome'), follow_up: field('follow_up') } : { summary: out.replace(/[{}"]/g, '').trim() };
   } catch (e) {
     console.warn('[ai] summary failed:', e.message);
     return null;
   }
+}
+
+// Safety net: every tool call in the history must be answered by a tool result in the next
+// message, or the Claude API rejects the request and the call dies with "I'm having trouble".
+function repairHistory(messages) {
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    if (m.role !== 'assistant' || !Array.isArray(m.content)) continue;
+    const ids = m.content.filter((b) => b.type === 'tool_use').map((b) => b.id);
+    if (!ids.length) continue;
+    const next = messages[i + 1];
+    const have = new Set(next && next.role === 'user' && Array.isArray(next.content)
+      ? next.content.filter((b) => b.type === 'tool_result').map((b) => b.tool_use_id) : []);
+    const missing = ids.filter((id) => !have.has(id)).map((id) => ({ type: 'tool_result', tool_use_id: id, content: 'Not completed.' }));
+    if (!missing.length) continue;
+    if (next && next.role === 'user') {
+      const rest = typeof next.content === 'string' ? [{ type: 'text', text: next.content }] : next.content;
+      next.content = [...missing, ...rest.filter((b) => b.type !== 'tool_result'), ...rest.filter((b) => b.type === 'tool_result')];
+      // tool results must come first in the message
+      next.content = [...next.content.filter((b) => b.type === 'tool_result'), ...next.content.filter((b) => b.type !== 'tool_result')];
+    } else {
+      messages.splice(i + 1, 0, { role: 'user', content: missing });
+    }
+  }
+  return messages;
 }
 
 // One instance per live call.
@@ -261,10 +291,10 @@ class RelaySession {
       try {
         turn.stream = anthropic().messages.stream({
           model: config.ai.voiceModel,
-          max_tokens: 400,
+          max_tokens: 1024,
           system: this.system,
           tools: TOOLS,
-          messages: this.messages,
+          messages: repairHistory(this.messages),
         });
         turn.stream.on('text', (delta) => {
           if (turn.aborted) return;
@@ -299,7 +329,9 @@ class RelaySession {
       this.messages.push({ role: 'assistant', content: final.content.length ? final.content : [{ type: 'text', text: '…' }] });
 
       const toolUses = final.content.filter((b) => b.type === 'tool_use');
-      if (final.stop_reason !== 'tool_use' || !toolUses.length) {
+      // Run tool calls even if the reply hit its length limit — every tool call must get a result,
+      // or Claude rejects the rest of the call.
+      if (!toolUses.length) {
         this.say('', true);
         return;
       }
@@ -402,4 +434,4 @@ function attachRelay(wss) {
   });
 }
 
-module.exports = { attachRelay, RelaySession, buildSystemPrompt, summarizeCall, resultLine, TOOLS, RESULT_LABELS };
+module.exports = { attachRelay, RelaySession, buildSystemPrompt, summarizeCall, resultLine, repairHistory, TOOLS, RESULT_LABELS };
