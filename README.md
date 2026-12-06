@@ -5,6 +5,7 @@ Your own JustCall-style phone system, built on Twilio, with Claude running the A
 **What it does**
 - **Logins for each person.** Everyone on the team gets their own login, browser phone and caller ID. No more sharing one seat.
 - **Tracked-only teammates.** Add someone with just a name and cell, with no email. They get no login and can't see anything. Their calls (forwarding numbers, ring groups) are logged under their name so you can watch what they do. Give them an email + password later if they ever need to log in.
+- **Every phone rings separately.** When a number rings the team, the caller waits on hold hearing ringing while each teammate's app and cell get their own call. A cell that's busy, off, or answered by its voicemail only drops that one phone; everyone else keeps ringing. The first person to answer in the app or press 1 on their cell gets the caller, and the rest stop ringing. If nobody takes it within about 30 seconds (or every phone declines), the caller goes to the AI backup or voicemail. A caller's own cell is never rung (it's busy). Cells see the business number calling; the prompt says who's on the line.
 - **Calls ring cell phones, not just the app.** Every number has **Ring cell phones too** (on by default): when it rings the team, everyone with a cell saved also gets a call on their cell. They hear "Business call from … press 1 to take it," so a cell's voicemail can't grab the call. Teammates with no login always ring on their cell.
 - **Every call a person takes is transcribed.** Team calls answered in the app or on a cell, browser-phone calls, "Ring my cell" calls and forwarded calls all get a live two-sided transcript, a Claude summary and a recording, logged under whoever took the call.
 - **Browser softphone.** Call and answer from the dashboard, with mute, keypad, recording and a call log. There's also a **Ring my cell** button: it calls your cell first, then connects you to the other person, and the business number shows as the caller ID.
@@ -96,7 +97,7 @@ Click your status in the bottom-left corner to switch between Available and Away
 ## Local testing
 ```
 npm install
-npm test        # 144 end-to-end checks with a fake Twilio + fake Claude
+npm test        # 161 end-to-end checks with a fake Twilio + fake Claude
 npm run demo    # dashboard with sample data at http://localhost:3333 (joseph@demo.com / password123)
 ```
 

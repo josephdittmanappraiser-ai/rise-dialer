@@ -783,9 +783,18 @@
     }
   }
 
+  // Team calls ring each phone separately, so the app's incoming call comes from our own
+  // business number. Show who is really calling (the newest ringing call on that line).
+  function realCaller(from) {
+    const num = String(from || '').replace(/^client:/, '');
+    if (!S.numbers.some((n) => n.number === num)) return num;
+    const c = S.calls.find((x) => x.direction === 'inbound' && x.our_number === num && ['ringing', 'queued', 'initiated'].includes(x.status));
+    return c ? c.other_number : num;
+  }
+
   function onIncoming(call) {
     S.incoming = call;
-    const from = call.parameters.From;
+    const from = realCaller(call.parameters.From);
     notify('Incoming call', label(from));
     call.on('cancel', () => { S.incoming = null; renderPhone(); });
     call.on('disconnect', () => { S.incoming = null; renderPhone(); });
@@ -823,7 +832,7 @@
     const head = `<h3>Phone</h3><div class="phone-status"><span class="dot ${ready ? 'on' : 'off'}"></span>${ready ? 'Browser phone ready' : !S.twilioConfigured ? 'Twilio not connected' : S.deviceState === 'error' ? 'Browser phone offline — reload the page, or use Ring my cell' : 'Connecting…'}</div>`;
 
     if (S.incoming) {
-      const from = S.incoming.parameters.From;
+      const from = realCaller(S.incoming.parameters.From);
       el.innerHTML = `${head}<div class="active-call ringing"><div class="avatar">${esc(initials(contactName(from)))}</div><div class="who">${esc(label(from))}</div><div class="meta">Incoming call${contactName(from) ? ' · ' + esc(fmtPhone(from)) : ''}</div>
         <div class="ctrls"><button class="round answer" id="pAccept" title="Answer">📞</button><button class="round hang" id="pReject" title="Decline">✕</button></div></div>`;
       $('#pAccept').onclick = () => { const c = S.incoming; S.incoming = null; c.accept(); bindCall(c, from); S.callState = 'live'; S.callStart = Date.now(); renderPhone(); };

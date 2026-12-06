@@ -230,7 +230,7 @@ function createCallRow(fields) {
 }
 
 function updateCall(id, fields) {
-  update('calls', id, fields, ['call_sid', 'kind', 'status', 'duration', 'recording_sid', 'recording_url', 'voicemail', 'transcript', 'summary', 'outcome', 'notes', 'ended_at', 'user_id', 'ai_agent_id', 'result']);
+  update('calls', id, fields, ['call_sid', 'kind', 'status', 'duration', 'recording_sid', 'recording_url', 'voicemail', 'transcript', 'summary', 'outcome', 'notes', 'ended_at', 'user_id', 'ai_agent_id', 'result', 'taken_leg']);
   const row = getCall(id);
   broadcast('call', row);
   return row;

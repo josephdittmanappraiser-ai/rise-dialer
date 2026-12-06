@@ -133,6 +133,30 @@ async function startAiCall({ from, to, callId }) {
   });
 }
 
+// ---- Team ringing: one separate call per phone ---------------------------
+// The caller waits in a queue (hearing ringing) while each teammate's app and cell get their
+// own call. A cell's voicemail picking up only ends that one call — everyone else keeps ringing.
+async function placeLeg({ from, to, url, statusCallback, timeout = 30 }) {
+  return client().calls.create({
+    from, to, timeout,
+    url, method: 'POST',
+    statusCallback, statusCallbackMethod: 'POST',
+    statusCallbackEvent: ['answered', 'completed'],
+  });
+}
+
+// Stop a leg that's still ringing (canceled) or already picked up (completed).
+async function endCall(sid) {
+  if (!sid) return;
+  try { await client().calls(sid).update({ status: 'canceled' }); return; } catch {}
+  try { await client().calls(sid).update({ status: 'completed' }); } catch {}
+}
+
+async function removeQueue(sid) {
+  if (!sid) return;
+  try { await client().queues(sid).remove(); } catch {}
+}
+
 // Ring the user's cell first; when they pick up, connect them to the other person.
 async function startClickToCall({ from, userCell, to, callId }) {
   return client().calls.create({
@@ -145,5 +169,5 @@ async function startClickToCall({ from, userCell, to, callId }) {
 module.exports = {
   client, isConfigured, ensureVoiceSetup, accessToken, validateTwilio,
   syncNumbers, searchNumbers, buyNumber, configureNumberWebhooks,
-  sendSms, startAiCall, startClickToCall, url, twilio,
+  sendSms, startAiCall, startClickToCall, placeLeg, endCall, removeQueue, url, twilio,
 };

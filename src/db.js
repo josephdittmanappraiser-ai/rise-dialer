@@ -184,6 +184,22 @@ if (emailCol && emailCol.notnull) {
     db.exec('PRAGMA foreign_keys = ON');
   }
 }
+// Team ringing places one call per phone ("leg"). The first person to take it wins (taken_leg);
+// when nobody does, taken_leg = 'none' so a late press of 1 can't grab a call that already moved on.
+addColumn('calls', 'taken_leg', 'TEXT');
+db.exec(`
+CREATE TABLE IF NOT EXISTS call_legs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  call_id INTEGER NOT NULL REFERENCES calls(id) ON DELETE CASCADE,
+  sid TEXT,
+  user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  target TEXT NOT NULL,           -- client:identity or a phone number
+  kind TEXT NOT NULL,             -- app | cell | extra
+  status TEXT NOT NULL DEFAULT 'queued',
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_call_legs_call ON call_legs(call_id);
+`);
 // A tracking number can forward to a teammate's cell, so its calls are logged under them.
 addColumn('phone_numbers', 'forward_user_id', 'INTEGER REFERENCES users(id) ON DELETE SET NULL');
 

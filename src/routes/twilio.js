@@ -6,6 +6,7 @@ const tw = require('../twilio');
 const svc = require('../services');
 const { broadcast } = require('../events');
 const { e164, prettyPhone, safeJson } = require('../util');
+const ringing = require('../ringing');
 
 const router = express.Router();
 const { VoiceResponse, MessagingResponse } = tw.twilio.twiml;
@@ -46,9 +47,8 @@ function voicemailTwiml(twiml, callRow) {
   return twiml;
 }
 
-// Who rings when a call comes in (or the AI transfers). Twilio allows up to 10 at once;
-// everyone rings together and the first to answer gets the caller.
-const MAX_LEGS = 10;
+// Who rings when a call comes in (or the AI transfers). Up to 10 phones ring at once;
+// the first person to take it gets the caller.
 function ringTargets(numberRow) {
   if (numberRow.ring_group_enabled) {
     const ids = safeJson(numberRow.ring_group_user_ids, []).map(Number).filter(Boolean);
@@ -69,37 +69,39 @@ function ringTargets(numberRow) {
 }
 const hasTargets = (t) => t.users.length > 0 || t.extra.length > 0;
 
-function dialTeam(twiml, { callerId, targets, callRow, stage }) {
-  const dial = twiml.dial({
-    timeout: 30,
-    answerOnBridge: true,
-    action: tw.url(`/twilio/voice/dial-done?callId=${callRow.id}&stage=${stage}`),
-    ...(callerId ? { callerId } : {}),
-    ...(config.recordCalls ? { record: 'record-from-answer-dual', recordingStatusCallback: tw.url('/twilio/voice/recording') } : {}),
-  });
-  const seen = new Set();
-  let legs = 0;
-  const addCell = (num, userId) => {
-    const n = e164(num);
-    if (!n || seen.has(n) || legs >= MAX_LEGS) return;
-    seen.add(n); legs++;
-    // Cell phones must press 1 first, so a cell's own voicemail can't "answer" and grab the call.
-    dial.number({
-      url: tw.url(`/twilio/voice/screen?callId=${callRow.id}${userId ? `&userId=${userId}` : ''}`), method: 'POST',
-    }, n);
-  };
-  for (const u of targets.users) {
-    if (legs >= MAX_LEGS) break;
-    // Tracked-only teammates (no login) have no browser phone, so their cell always rings.
-    const hasApp = Boolean(u.email && u.password_hash);
-    if (hasApp) {
-      dial.client({ statusCallback: tw.url('/twilio/voice/leg-status'), statusCallbackEvent: 'answered' }, u.identity);
-      legs++;
-    }
-    if ((targets.ringCells || u.ring_cell || !hasApp) && u.cell_phone) addCell(u.cell_phone, u.id);
-  }
-  for (const n of targets.extra) addCell(n, null);
+// Team calls: the caller waits on hold hearing ringing while every phone gets its own call
+// (see src/ringing.js). A voicemail answering one cell only drops that cell — the rest keep
+// ringing. Nobody takes it within ~30 seconds → AI backup or voicemail.
+function ringTeamTwiml(twiml, row, stage) {
+  twiml.enqueue({
+    waitUrl: tw.url(`/twilio/voice/wait?callId=${row.id}`), waitUrlMethod: 'POST',
+    action: tw.url(`/twilio/voice/queue-done?callId=${row.id}&stage=${stage}`), method: 'POST',
+  }, ringing.queueName(row.id));
   return twiml;
+}
+function startRinging(row, targets) {
+  setTimeout(() => ringing.ringTeam(row, targets).catch((e) => console.warn('[ring]', e.message)), ringing.startDelayMs);
+}
+
+// Connect a teammate who took the call to the caller waiting in the queue.
+function bridgeToCaller(twiml, row) {
+  twiml.dial({
+    ...(config.recordCalls ? { record: 'record-from-answer-dual', recordingStatusCallback: tw.url(`/twilio/voice/recording?callId=${row.id}`) } : {}),
+  }).queue(ringing.queueName(row.id));
+  return twiml;
+}
+
+// Nobody took the call: AI backup (if on) or voicemail. Stops the live transcript first.
+function noAnswerTwiml(twiml, row, stage) {
+  const num = svc.numberRow(row.our_number);
+  const agent = num && num.ai_agent_id ? get('SELECT * FROM ai_agents WHERE id = ? AND active = 1', num.ai_agent_id) : null;
+  if (stage === 'forward' || stage === 'inbound') twiml.stop().transcription({ name: transcriptionName(row.id) });
+  if ((stage === 'inbound' || stage === 'forward') && agent && num.ai_on_no_answer) {
+    svc.updateCall(row.id, { kind: 'ai', ai_agent_id: agent.id });
+    return aiTwiml(twiml, agent, svc.getCall(row.id));
+  }
+  svc.updateCall(row.id, { status: 'missed' });
+  return voicemailTwiml(twiml, row);
 }
 
 // ---- Forwarding / tracking numbers -------------------------------------
@@ -124,6 +126,10 @@ function startTranscription(twiml, callId, ours = 'outbound') {
   return twiml;
 }
 
+// With an AI backup, the person must press 1 — otherwise their cell's voicemail would
+// "answer" first and the AI would never get the call.
+const forwardScreened = (num) => Boolean(num && (num.forward_screen || (num.ai_on_no_answer && num.ai_agent_id)));
+
 function forwardTwiml(twiml, num, row, caller, forwardTo) {
   if (num.forward_disclosure) twiml.say({ voice: 'Polly.Joanna-Neural' }, 'This call may be recorded.');
   startTranscription(twiml, row.id);
@@ -134,9 +140,7 @@ function forwardTwiml(twiml, num, row, caller, forwardTo) {
     action: tw.url(`/twilio/voice/dial-done?callId=${row.id}&stage=forward`),
     ...(config.recordCalls ? { record: 'record-from-answer-dual', recordingStatusCallback: tw.url('/twilio/voice/recording') } : {}),
   });
-  // With an AI backup, the person must press 1 — otherwise their cell's voicemail would
-  // "answer" first and the AI would never get the call.
-  const screen = Boolean(num.forward_screen || (num.ai_on_no_answer && num.ai_agent_id));
+  const screen = forwardScreened(num);
   const announce = num.forward_whisper || screen;
   dial.number(announce
     ? { url: tw.url(`/twilio/voice/whisper?callId=${row.id}&screen=${screen ? 1 : 0}`), method: 'POST' }
@@ -244,9 +248,9 @@ router.post('/voice/incoming', (req, res) => {
     if (agent && num.ai_on_no_answer) { svc.updateCall(row.id, { kind: 'ai' }); return sendTwiml(res, aiTwiml(twiml, agent, svc.getCall(row.id))); }
     return sendTwiml(res, voicemailTwiml(twiml, row));
   }
-  // Show the caller's number (not ours) on the team's screens and cells.
   startTranscription(twiml, row.id);
-  sendTwiml(res, dialTeam(twiml, { callerId: caller, targets, callRow: row, stage: 'inbound' }));
+  sendTwiml(res, ringTeamTwiml(twiml, row, 'inbound'));
+  startRinging(row, targets);
 });
 
 // Which teammate picked up an inbound call.
@@ -267,22 +271,90 @@ router.post('/voice/screen', (req, res) => {
   const who = row ? (row.contact_name || prettyPhone(row.other_number)).replace(/[()]/g, '') : 'a caller';
   const gather = twiml.gather({
     numDigits: 1, timeout: 8,
-    action: tw.url(`/twilio/voice/screen-result?callId=${req.query.callId || ''}${req.query.userId ? `&userId=${req.query.userId}` : ''}`), method: 'POST',
+    action: tw.url(`/twilio/voice/screen-result?callId=${req.query.callId || ''}${req.query.userId ? `&userId=${req.query.userId}` : ''}${req.query.legId ? `&legId=${req.query.legId}` : ''}`), method: 'POST',
   });
-  gather.say({ voice: 'Polly.Joanna-Neural' }, `Business call from ${who}. Press 1 to take it.`);
+  const what = row && row.tracking_source ? `${row.tracking_source} call` : 'Business call';
+  gather.say({ voice: 'Polly.Joanna-Neural' }, `${what} from ${who}. Press 1 to take it.`);
   twiml.hangup(); // no key pressed (voicemail or ignored) → drop this leg; the others keep ringing
   sendTwiml(res, twiml);
 });
 
 router.post('/voice/screen-result', (req, res) => {
   const twiml = new VoiceResponse();
+  const row = svc.getCall(Number(req.query.callId));
+  if (req.body.Digits === '1' && row && req.query.legId) {
+    // Team call: the first to press 1 gets the caller; everyone else stops ringing.
+    if (!ringing.takeCall(row.id, req.query.legId)) {
+      twiml.say({ voice: 'Polly.Joanna-Neural' }, 'Someone else already took this call.');
+      twiml.hangup();
+      return sendTwiml(res, twiml);
+    }
+    svc.updateCall(row.id, { ...(req.query.userId ? { user_id: Number(req.query.userId) } : {}), status: 'in-progress' });
+    ringing.stopOtherLegs(row.id, req.query.legId).catch(() => {});
+    return sendTwiml(res, bridgeToCaller(twiml, row));
+  }
   if (req.body.Digits === '1') {
-    const row = svc.getCall(Number(req.query.callId));
-    if (row && req.query.userId) svc.updateCall(row.id, { user_id: Number(req.query.userId), status: 'in-progress' });
-    return sendTwiml(res, twiml); // empty response = connect this person to the caller
+    // Forwarded call: connect this person to the caller.
+    if (row) svc.updateCall(row.id, { ...(req.query.userId ? { user_id: Number(req.query.userId) } : {}), status: 'in-progress', taken_leg: 'forward' });
+    return sendTwiml(res, twiml); // empty response = connect
   }
   twiml.hangup();
   sendTwiml(res, twiml);
+});
+
+// A teammate answered in the browser app (no press-1 needed; apps have no voicemail).
+router.post('/voice/accept', (req, res) => {
+  const twiml = new VoiceResponse();
+  const row = svc.getCall(Number(req.query.callId));
+  if (!row || !ringing.takeCall(row.id, req.query.legId)) {
+    twiml.say({ voice: 'Polly.Joanna-Neural' }, 'This call was already answered.');
+    twiml.hangup();
+    return sendTwiml(res, twiml);
+  }
+  svc.updateCall(row.id, { ...(req.query.userId ? { user_id: Number(req.query.userId) } : {}), status: 'in-progress' });
+  ringing.stopOtherLegs(row.id, req.query.legId).catch(() => {});
+  sendTwiml(res, bridgeToCaller(twiml, row));
+});
+
+// Each phone's call reports when it rings out, is declined, or ends.
+router.post('/voice/leg-done', (req, res) => {
+  const legId = req.query.legId;
+  const leg = legId && ringing.getLeg(legId);
+  if (leg && leg.status !== 'canceled') ringing.setLegStatus(legId, req.body.CallStatus);
+  res.sendStatus(204);
+});
+
+// While the caller waits: play ringing, and move on after ~30 s (or once every phone is done).
+router.post('/voice/wait', (req, res) => {
+  const twiml = new VoiceResponse();
+  const row = svc.getCall(Number(req.query.callId));
+  const waited = Number(req.body.QueueTime || 0);
+  const taken = row && row.taken_leg && row.taken_leg !== 'none';
+  const nobodyLeft = row && !taken && waited >= 4 && ringing.allLegsDone(row.id);
+  if (!row || (!taken && (waited >= ringing.ringSeconds || nobodyLeft))) twiml.leave();
+  else twiml.play(tw.url('/ringback.wav'));
+  sendTwiml(res, twiml);
+});
+
+// The caller left the queue: connected and finished, gave up waiting, or hung up.
+router.post('/voice/queue-done', (req, res) => {
+  const twiml = new VoiceResponse();
+  const row = svc.getCall(Number(req.query.callId));
+  const result = req.body.QueueResult;
+  tw.removeQueue(req.body.QueueSid).catch(() => {});
+  if (!row) { twiml.hangup(); return sendTwiml(res, twiml); }
+  if (result === 'bridged') {
+    svc.updateCall(row.id, { status: 'completed' });
+    twiml.hangup();
+    return sendTwiml(res, twiml);
+  }
+  ringing.giveUp(row.id).catch(() => {});
+  if (result === 'hangup') {
+    svc.updateCall(row.id, { status: 'missed', ended_at: new Date().toISOString() });
+    twiml.hangup();
+    return sendTwiml(res, twiml);
+  }
+  sendTwiml(res, noAnswerTwiml(twiml, row, req.query.stage));
 });
 
 // After a <Dial> finishes (answered, or nobody picked up).
@@ -293,23 +365,17 @@ router.post('/voice/dial-done', (req, res) => {
   const stage = req.query.stage;
   if (!row) { twiml.hangup(); return sendTwiml(res, twiml); }
 
-  if (status === 'completed' || status === 'answered') {
+  // A forwarded call where the person had to press 1 but never did (e.g. their voicemail
+  // picked up and was dropped) was not really answered.
+  const unscreened = stage === 'forward' && forwardScreened(svc.numberRow(row.our_number)) && !row.taken_leg;
+  if ((status === 'completed' || status === 'answered') && !unscreened) {
     svc.updateCall(row.id, { status: 'completed', duration: Number(req.body.DialCallDuration || 0) });
     twiml.hangup();
     return sendTwiml(res, twiml);
   }
 
   if (stage === 'inbound' || stage === 'transfer' || stage === 'forward') {
-    const num = svc.numberRow(row.our_number);
-    const agent = num && num.ai_agent_id ? get('SELECT * FROM ai_agents WHERE id = ? AND active = 1', num.ai_agent_id) : null;
-    // Nobody took the call: stop the live transcript (the AI or voicemail keeps its own record).
-    if (stage === 'forward' || stage === 'inbound') twiml.stop().transcription({ name: transcriptionName(row.id) });
-    if ((stage === 'inbound' || stage === 'forward') && agent && num.ai_on_no_answer) {
-      svc.updateCall(row.id, { kind: 'ai', ai_agent_id: agent.id });
-      return sendTwiml(res, aiTwiml(twiml, agent, svc.getCall(row.id)));
-    }
-    svc.updateCall(row.id, { status: 'missed' });
-    return sendTwiml(res, voicemailTwiml(twiml, row));
+    return sendTwiml(res, noAnswerTwiml(twiml, row, stage));
   }
 
   svc.updateCall(row.id, { status: status || 'failed', ended_at: new Date().toISOString() });
@@ -364,7 +430,7 @@ router.post('/voice/ai-done', (req, res) => {
     } else {
       const num = svc.numberRow(row.our_number) || { inbound_mode: 'ring_all' };
       const targets = ringTargets(num);
-      if (hasTargets(targets)) dialTeam(twiml, { callerId: row.direction === 'inbound' ? row.other_number : row.our_number, targets, callRow: row, stage: 'transfer' });
+      if (hasTargets(targets)) { ringTeamTwiml(twiml, row, 'transfer'); startRinging(row, targets); }
       else voicemailTwiml(twiml, row);
     }
     return sendTwiml(res, twiml);
@@ -408,7 +474,8 @@ router.post('/voice/status', (req, res) => {
 });
 
 router.post('/voice/recording', (req, res) => {
-  const row = svc.callBySid(req.body.CallSid);
+  // Team calls are recorded on the teammate's leg, so the app passes which call it belongs to.
+  const row = req.query.callId ? svc.getCall(Number(req.query.callId)) : svc.callBySid(req.body.CallSid);
   if (row && req.body.RecordingStatus === 'completed' && !row.voicemail) {
     svc.updateCall(row.id, { recording_sid: req.body.RecordingSid, recording_url: req.body.RecordingUrl });
   }
