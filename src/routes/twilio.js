@@ -79,8 +79,8 @@ function ringTeamTwiml(twiml, row, stage) {
   }, ringing.queueName(row.id));
   return twiml;
 }
-function startRinging(row, targets) {
-  setTimeout(() => ringing.ringTeam(row, targets).catch((e) => console.warn('[ring]', e.message)), ringing.startDelayMs);
+function startRinging(row, targets, plan) {
+  setTimeout(() => ringing.ringTeam(row, targets, plan).catch((e) => console.warn('[ring]', e.message)), ringing.startDelayMs);
 }
 
 // Connect a teammate who took the call to the caller waiting in the queue.
@@ -244,13 +244,15 @@ router.post('/voice/incoming', (req, res) => {
   if (num.inbound_mode === 'ai' && agent) return sendTwiml(res, aiTwiml(twiml, agent, row));
 
   const targets = ringTargets(num);
-  if (!hasTargets(targets)) {
+  const plan = ringing.planLegs(targets, caller);
+  if (!plan.length) {
+    // No phone can ring (apps closed, no cells saved): don't make the caller wait.
     if (agent && num.ai_on_no_answer) { svc.updateCall(row.id, { kind: 'ai' }); return sendTwiml(res, aiTwiml(twiml, agent, svc.getCall(row.id))); }
     return sendTwiml(res, voicemailTwiml(twiml, row));
   }
+  startRinging(row, targets, plan); // start dialing phones before answering the caller
   startTranscription(twiml, row.id);
   sendTwiml(res, ringTeamTwiml(twiml, row, 'inbound'));
-  startRinging(row, targets);
 });
 
 // Which teammate picked up an inbound call.
@@ -431,7 +433,8 @@ router.post('/voice/ai-done', (req, res) => {
     } else {
       const num = svc.numberRow(row.our_number) || { inbound_mode: 'ring_all' };
       const targets = ringTargets(num);
-      if (hasTargets(targets)) { ringTeamTwiml(twiml, row, 'transfer'); startRinging(row, targets); }
+      const plan = ringing.planLegs(targets, row.other_number);
+      if (plan.length) { ringTeamTwiml(twiml, row, 'transfer'); startRinging(row, targets, plan); }
       else voicemailTwiml(twiml, row);
     }
     return sendTwiml(res, twiml);

@@ -7,6 +7,7 @@ const { all, get, run } = require('./db');
 const tw = require('./twilio');
 const svc = require('./services');
 const { e164 } = require('./util');
+const events = require('./events');
 
 const MAX_LEGS = 10;
 const ACTIVE = ['queued', 'initiated', 'ringing', 'in-progress', 'answered'];
@@ -16,8 +17,12 @@ const legsFor = (callId) => all('SELECT * FROM call_legs WHERE call_id = ? ORDER
 const getLeg = (legId) => get('SELECT * FROM call_legs WHERE id = ?', Number(legId));
 
 // Every phone that should ring for these targets (see ringTargets in routes/twilio.js).
+// Cells are dialed first: Twilio starts about one new call per second on a standard account,
+// and a cell takes several seconds to start ringing, while the browser app rings instantly.
+// Browser apps are only rung for teammates who have Rise Dialer open right now.
 function planLegs(targets, callerNumber) {
   const legs = [];
+  const apps = [];
   const seen = new Set();
   const caller = e164(callerNumber);
   const addPhone = (num, userId, kind) => {
@@ -30,17 +35,16 @@ function planLegs(targets, callerNumber) {
   for (const u of targets.users) {
     if (legs.length >= MAX_LEGS) break;
     const hasApp = Boolean(u.email && u.password_hash);
-    if (hasApp) legs.push({ target: `client:${u.identity}`, userId: u.id, kind: 'app' });
+    if (hasApp && module.exports.isOnline(u.id)) apps.push({ target: `client:${u.identity}`, userId: u.id, kind: 'app' });
     // Teammates with no login have no app, so their cell always rings.
     if ((targets.ringCells || u.ring_cell || !hasApp) && u.cell_phone) addPhone(u.cell_phone, u.id, 'cell');
   }
   for (const n of targets.extra) addPhone(n, null, 'extra');
-  return legs;
+  return [...legs, ...apps].slice(0, MAX_LEGS);
 }
 
 // Place one call per phone. Runs right after the caller is put in the queue.
-async function ringTeam(row, targets) {
-  const plan = planLegs(targets, row.other_number);
+async function ringTeam(row, targets, plan = planLegs(targets, row.other_number)) {
   await Promise.allSettled(plan.map(async (p) => {
     const r = run('INSERT INTO call_legs (call_id, user_id, target, kind) VALUES (?, ?, ?, ?)', row.id, p.userId || null, p.target, p.kind);
     const legId = Number(r.lastInsertRowid);
@@ -95,11 +99,12 @@ function setLegStatus(legId, status, duration) {
 // Every phone has finished ringing without anyone taking the call.
 function allLegsDone(callId) {
   const legs = legsFor(Number(callId));
-  return legs.length > 0 && legs.every((l) => !ACTIVE.includes(l.status));
+  return legs.every((l) => !ACTIVE.includes(l.status)); // no phones at all counts as done
 }
 
 module.exports = {
   queueName, planLegs, ringTeam, takeCall, giveUp, stopOtherLegs, setLegStatus, allLegsDone, legsFor, getLeg, MAX_LEGS,
   ringSeconds: 30,
-  startDelayMs: 600, // let Twilio put the caller in the queue before phones start ringing
+  startDelayMs: 0, // start dialing right away; nobody can answer before the caller is on hold
+  isOnline: (userId) => events.isOnline(userId),
 };
