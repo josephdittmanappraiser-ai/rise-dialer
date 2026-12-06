@@ -17,7 +17,8 @@ Object.assign(process.env, {
 
 // ---------- fake Claude (streams SSE like the real Messages API) ----------
 const aiRequests = [];
-let aiScript = []; // queue of responses: { text, tool }
+let aiScript = []; // queue of responses: { text, tool } or { text, tools: [...], stop }
+const summaryOverride = []; // queue of raw summary replies
 function sse(res, events) {
   res.writeHead(200, { 'Content-Type': 'text/event-stream' });
   for (const [ev, data] of events) res.write(`event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`);
@@ -31,7 +32,20 @@ http.createServer((req, res) => {
     aiRequests.push(j);
     if (!j.stream) { // summary call
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ id: 'm', type: 'message', role: 'assistant', model: j.model, stop_reason: 'end_turn', content: [{ type: 'text', text: '{"summary":"Maria confirmed she got invoice 1042 and will pay Friday.","outcome":"Payment promised Friday","follow_up":"Check for payment Friday"}' }], usage: { input_tokens: 1, output_tokens: 1 } }));
+      const text = summaryOverride.shift() || '{"summary":"Maria confirmed she got invoice 1042 and will pay Friday.","outcome":"Payment promised Friday","follow_up":"Check for payment Friday"}';
+      return res.end(JSON.stringify({ id: 'm', type: 'message', role: 'assistant', model: j.model, stop_reason: 'end_turn', content: [{ type: 'text', text }], usage: { input_tokens: 1, output_tokens: 1 } }));
+    }
+    if (j.stream) {
+      for (let i = 0; i < j.messages.length; i++) {
+        const m = j.messages[i];
+        const ids = m.role === 'assistant' && Array.isArray(m.content) ? m.content.filter((b) => b.type === 'tool_use').map((b) => b.id) : [];
+        const next = j.messages[i + 1];
+        const got = next && Array.isArray(next.content) ? next.content.filter((b) => b.type === 'tool_result').map((b) => b.tool_use_id) : [];
+        if (ids.some((id) => !got.includes(id))) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: `messages.${i + 1}: tool_use ids were found without tool_result blocks immediately after` } }));
+        }
+      }
     }
     const step = aiScript.shift() || { text: 'Okay.' };
     const content = [];
@@ -44,12 +58,13 @@ http.createServer((req, res) => {
       idx++;
       content.push('text');
     }
-    if (step.tool) {
-      events.push(['content_block_start', { type: 'content_block_start', index: idx, content_block: { type: 'tool_use', id: 'tu_' + Math.random().toString(36).slice(2), name: step.tool.name, input: {} } }]);
-      events.push(['content_block_delta', { type: 'content_block_delta', index: idx, delta: { type: 'input_json_delta', partial_json: JSON.stringify(step.tool.input) } }]);
+    for (const tool of step.tools || (step.tool ? [step.tool] : [])) {
+      events.push(['content_block_start', { type: 'content_block_start', index: idx, content_block: { type: 'tool_use', id: 'tu_' + Math.random().toString(36).slice(2), name: tool.name, input: {} } }]);
+      events.push(['content_block_delta', { type: 'content_block_delta', index: idx, delta: { type: 'input_json_delta', partial_json: JSON.stringify(tool.input) } }]);
       events.push(['content_block_stop', { type: 'content_block_stop', index: idx }]);
+      idx++;
     }
-    events.push(['message_delta', { type: 'message_delta', delta: { stop_reason: step.tool ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 5 } }]);
+    events.push(['message_delta', { type: 'message_delta', delta: { stop_reason: step.stop || ((step.tools || step.tool) ? 'tool_use' : 'end_turn'), stop_sequence: null }, usage: { output_tokens: 5 } }]);
     events.push(['message_stop', { type: 'message_stop' }]);
     const delay = step.delay || 0;
     setTimeout(() => sse(res, events), delay);
@@ -312,6 +327,40 @@ const ok = (name) => { passed++; console.log('  ✓', name); };
   assert.ok(aiCallRow.summary.includes('Friday')); assert.equal(aiCallRow.outcome, 'Message taken'); ok('AI summary + outcome saved after call');
   const doneTwiml = await hook(`/twilio/voice/ai-done?callId=${callIdMatch[1]}`, { SessionStatus: 'ended', HandoffData: end.handoffData });
   assert.ok(doneTwiml.text.includes('<Hangup')); ok('action URL hangs up');
+
+  console.log('AI agent — reply cut off mid tool calls (live bug)');
+  const cut = await hook('/twilio/voice/incoming', { From: '+12105550123', To: '+12545550199', CallSid: 'CAai-cut' });
+  const cutKey = cut.text.match(/name="key" value="([^"]+)"/)[1];
+  const cutId = cut.text.match(/name="callId" value="(\d+)"/)[1];
+  aiScript = [
+    // The reply hits the length limit while making two tool calls (what happened on the live call).
+    { text: 'Got it Jordan, let me note that.', tools: [
+      { name: 'take_message', input: { caller_name: 'Jordan', message: 'Wants tree uplighting in front yard, back-yard lights need repair, San Antonio. Call back in 10 minutes.' } },
+      { name: 'take_message', input: { caller_name: 'Jordan', message: 'dup' } },
+    ], stop: 'max_tokens' },
+    { text: 'Someone will call you back in about ten minutes. Anything else?' },
+    { text: 'Thanks, bye!', tool: { name: 'end_call', input: { outcome: 'Message taken' } } },
+  ];
+  summaryOverride.push('{"summary": "Jordan called about \\"uplighting\\" trees in San Antonio.", "outcome": "Callback requested", "follow_up": "Call Jordan back within 10 minut');
+  const fc = [];
+  await new Promise((resolve) => {
+    const ws = new WebSocket(`ws://localhost:${PORT}/ai/relay`);
+    ws.on('message', (d) => fc.push(JSON.parse(d.toString())));
+    ws.on('open', async () => {
+      ws.send(JSON.stringify({ type: 'setup', callSid: 'CAai-cut', customParameters: { key: cutKey, callId: cutId, greeted: '1' } }));
+      await sleep(100);
+      ws.send(JSON.stringify({ type: 'prompt', voicePrompt: 'This is Jordan, I want uplighting on my trees and some back-yard lights fixed.', last: true }));
+      await sleep(400);
+      ws.send(JSON.stringify({ type: 'prompt', voicePrompt: 'No that is it, thanks.', last: true }));
+    });
+    const iv = setInterval(() => { if (fc.find((f) => f.type === 'end')) { clearInterval(iv); ws.close(); setTimeout(resolve, 400); } }, 100);
+  });
+  const cutText = fc.filter((f) => f.type === 'text').map((f) => f.token).join('');
+  assert.ok(!cutText.includes('having trouble')); ok('a cut-off reply with tool calls no longer kills the call');
+  const cutRow = (await api('/calls/' + cutId)).data;
+  assert.ok(cutRow.notes && cutRow.notes.includes('uplighting')); ok("the caller's message is still saved");
+  assert.equal(cutRow.outcome, 'Message taken'); ok('call ends normally');
+  assert.ok(cutRow.summary.startsWith('Jordan called about "uplighting"') && !cutRow.summary.includes('{')); ok('a cut-off summary is saved as readable text, not raw code');
 
   console.log('AI agent — outbound with interruption + transfer');
   const start = await api('/ai-calls', { agentId: 2, to: '512-555-1234', context: 'Calling Maria about invoice #1042 for $1,850, sent Oct 20.' });
