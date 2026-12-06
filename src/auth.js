@@ -13,6 +13,7 @@ function hashPassword(password) {
 }
 
 function verifyPassword(password, stored) {
+  if (!stored) return false;
   const [, salt, hash] = String(stored).split(':');
   if (!salt || !hash) return false;
   const test = crypto.scryptSync(password, salt, 64);
@@ -28,14 +29,19 @@ function makeIdentity(name) {
   return identity;
 }
 
+// No email = a tracked-only teammate: no login, their browser phone never rings,
+// but calls to their cell (ring groups, forwarding numbers) are logged under their name.
 function createUser({ name, email, password, role = 'agent', cell_phone = null, default_number_id = null }) {
   const identity = makeIdentity(name);
+  const mail = String(email || '').trim() || null;
   const r = run(
     'INSERT INTO users (name, email, password_hash, role, identity, cell_phone, default_number_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
-    name, email.trim(), hashPassword(password), role, identity, cell_phone, default_number_id,
+    name, mail, mail && password ? hashPassword(password) : null, mail ? role : 'agent', identity, cell_phone, default_number_id,
   );
   return get('SELECT * FROM users WHERE id = ?', Number(r.lastInsertRowid));
 }
+
+const canLogin = (u) => Boolean(u && u.email && u.password_hash);
 
 function ensureAdmin() {
   const count = get('SELECT COUNT(*) AS n FROM users').n;
@@ -103,7 +109,7 @@ function requireAdmin(req, res, next) {
 function publicUser(u) {
   if (!u) return null;
   const { password_hash, ...rest } = u;
-  return rest;
+  return { ...rest, can_login: canLogin(u) };
 }
 
 function listUsers() {
@@ -111,6 +117,6 @@ function listUsers() {
 }
 
 module.exports = {
-  hashPassword, verifyPassword, createUser, ensureAdmin, createSession, userFromRequest,
+  hashPassword, verifyPassword, createUser, canLogin, ensureAdmin, createSession, userFromRequest,
   setSessionCookie, clearSessionCookie, requireUser, requireAdmin, publicUser, listUsers,
 };

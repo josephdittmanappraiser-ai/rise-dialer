@@ -83,7 +83,7 @@ router.post('/messages', wrap(async (req, res) => {
 
 // ---- calls --------------------------------------------------------------
 router.get('/calls', (req, res) => {
-  res.json(svc.listCalls({ limit: Number(req.query.limit || 100), direction: req.query.direction, kind: req.query.kind, number: req.query.number }));
+  res.json(svc.listCalls({ limit: Number(req.query.limit || 100), direction: req.query.direction, kind: req.query.kind, number: req.query.number, ourNumber: req.query.our, source: req.query.source }));
 });
 router.get('/calls/:id', (req, res) => {
   const c = svc.getCall(Number(req.params.id));
@@ -147,21 +147,43 @@ const admin = express.Router();
 admin.use(auth.requireAdmin);
 
 admin.get('/users', (req, res) => res.json(auth.listUsers()));
+// Email is optional. Without one, the teammate is tracked only: no login and no access —
+// their calls (ring groups, forwarding numbers) are just logged under their name for the admin.
 admin.post('/users', wrap((req, res) => {
   const { id, name, email, password, role, cell_phone, default_number_id, active, ring_cell } = req.body;
+  const mail = email === undefined ? undefined : (String(email || '').trim() || null);
+  if (password && String(password).length < 8) throw new Error('Password must be at least 8 characters.');
+  if (mail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mail)) throw new Error(`"${mail}" isn't a valid email.`);
+  const taken = (m, exceptId) => m && get('SELECT id FROM users WHERE email = ? COLLATE NOCASE AND id != ?', m, exceptId || 0);
+  if (taken(mail, id)) throw new Error(`${mail} is already used by another teammate.`);
+
   if (id) {
-    update('users', id, {
-      name, email, role, active: active === undefined ? undefined : (active ? 1 : 0),
+    const cur = get('SELECT * FROM users WHERE id = ?', Number(id));
+    if (!cur) throw Object.assign(new Error('Teammate not found.'), { status: 404 });
+    const finalMail = mail === undefined ? cur.email : mail;
+    if (!finalMail && cur.id === req.user.id) throw new Error("You can't remove your own login.");
+    if (finalMail && !cur.password_hash && !password) throw new Error('Add a temporary password so they can log in (or leave email blank to keep them tracked-only).');
+    if (role === 'admin' && !finalMail) throw new Error('An admin needs an email and password to log in.');
+    update('users', cur.id, {
+      name, email: mail, role: finalMail ? role : 'agent', active: active === undefined ? undefined : (active ? 1 : 0),
       cell_phone: cell_phone === undefined ? undefined : (e164(cell_phone) || null),
       default_number_id: default_number_id === undefined ? undefined : (default_number_id || null),
       ring_cell: ring_cell === undefined ? undefined : (ring_cell ? 1 : 0),
     }, ['name', 'email', 'role', 'active', 'cell_phone', 'default_number_id', 'ring_cell']);
-    if (password) run('UPDATE users SET password_hash = ? WHERE id = ?', auth.hashPassword(password), id);
-    return res.json(auth.publicUser(get('SELECT * FROM users WHERE id = ?', id)));
+    if (!finalMail) {
+      // Login taken away: clear the password and sign them out everywhere.
+      run('UPDATE users SET password_hash = NULL WHERE id = ?', cur.id);
+      run('DELETE FROM sessions WHERE user_id = ?', cur.id);
+    } else if (password) {
+      run('UPDATE users SET password_hash = ? WHERE id = ?', auth.hashPassword(password), cur.id);
+    }
+    return res.json(auth.publicUser(get('SELECT * FROM users WHERE id = ?', cur.id)));
   }
-  if (!name || !email || !password) throw new Error('Name, email and a temporary password are required.');
-  if (String(password).length < 8) throw new Error('Password must be at least 8 characters.');
-  res.json(auth.publicUser(auth.createUser({ name, email, password, role: role === 'admin' ? 'admin' : 'agent', cell_phone: e164(cell_phone) || null, default_number_id: default_number_id || null })));
+  if (!name) throw new Error('A name is required.');
+  if (mail && !password) throw new Error('Add a temporary password so they can log in (or leave email blank to keep them tracked-only).');
+  if (password && !mail) throw new Error('Add an email for their login, or leave both blank to keep them tracked-only.');
+  if (role === 'admin' && !mail) throw new Error('An admin needs an email and password to log in.');
+  res.json(auth.publicUser(auth.createUser({ name, email: mail, password, role: role === 'admin' ? 'admin' : 'agent', cell_phone: e164(cell_phone) || null, default_number_id: default_number_id || null })));
 }));
 
 admin.get('/numbers', (req, res) => res.json(svc.listNumbers()));
@@ -169,32 +191,7 @@ admin.post('/numbers/sync', wrap(async (req, res) => res.json(await tw.syncNumbe
 admin.get('/numbers/search', wrap(async (req, res) => res.json(await tw.searchNumbers({ areaCode: req.query.areaCode, contains: req.query.contains, tollFree: req.query.tollFree === '1' }))));
 admin.post('/numbers/buy', wrap(async (req, res) => res.json(await tw.buyNumber(req.body.number))));
 admin.post('/numbers/:id', wrap((req, res) => {
-  const { friendly_name, inbound_mode, assigned_user_id, ai_agent_id, ai_on_no_answer,
-    ring_group_enabled, ring_group_user_ids, ring_group_cells, ring_group_extra } = req.body;
-  if (inbound_mode && !['user', 'ring_all', 'ai'].includes(inbound_mode)) throw new Error('Bad inbound mode');
-  let extra;
-  if (ring_group_extra !== undefined) {
-    const list = Array.isArray(ring_group_extra) ? ring_group_extra : String(ring_group_extra || '').split(/[\n,;]+/);
-    extra = list.map((s) => String(s).trim()).filter(Boolean).map((s) => {
-      const n = e164(s);
-      if (!/^\+\d{10,15}$/.test(n)) throw new Error(`"${s}" isn't a valid phone number.`);
-      return n;
-    });
-  }
-  const userIds = ring_group_user_ids === undefined ? undefined : (Array.isArray(ring_group_user_ids) ? ring_group_user_ids : []).map(Number).filter(Boolean);
-  if (ring_group_enabled && userIds && !userIds.length && (!extra || !extra.length)) throw new Error('Pick at least one teammate or extra number for the ring group.');
-  update('phone_numbers', Number(req.params.id), {
-    friendly_name, inbound_mode,
-    assigned_user_id: assigned_user_id === undefined ? undefined : (assigned_user_id || null),
-    ai_agent_id: ai_agent_id === undefined ? undefined : (ai_agent_id || null),
-    ai_on_no_answer: ai_on_no_answer === undefined ? undefined : (ai_on_no_answer ? 1 : 0),
-    ring_group_enabled: ring_group_enabled === undefined ? undefined : (ring_group_enabled ? 1 : 0),
-    ring_group_user_ids: userIds === undefined ? undefined : JSON.stringify(userIds),
-    ring_group_cells: ring_group_cells === undefined ? undefined : (ring_group_cells ? 1 : 0),
-    ring_group_extra: extra === undefined ? undefined : JSON.stringify(extra),
-  }, ['friendly_name', 'inbound_mode', 'assigned_user_id', 'ai_agent_id', 'ai_on_no_answer',
-    'ring_group_enabled', 'ring_group_user_ids', 'ring_group_cells', 'ring_group_extra']);
-  res.json(svc.listNumbers().find((n) => n.id === Number(req.params.id)));
+  res.json(svc.updateNumber(Number(req.params.id), req.body || {}));
 }));
 
 admin.get('/settings', (req, res) => {

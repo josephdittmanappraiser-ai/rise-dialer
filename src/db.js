@@ -17,8 +17,8 @@ CREATE TABLE IF NOT EXISTS settings (
 CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
-  email TEXT NOT NULL UNIQUE COLLATE NOCASE,
-  password_hash TEXT NOT NULL,
+  email TEXT UNIQUE COLLATE NOCASE,            -- blank = tracked-only teammate with no login
+  password_hash TEXT,
   role TEXT NOT NULL DEFAULT 'agent',          -- admin | agent
   identity TEXT NOT NULL UNIQUE,               -- Twilio client identity for the browser phone
   default_number_id INTEGER,                   -- caller ID used for this user's outbound calls/texts
@@ -127,6 +127,88 @@ addColumn('calls', 'result', 'TEXT');                                  // JSON f
 addColumn('contacts', 'do_not_call', 'INTEGER NOT NULL DEFAULT 0');
 addColumn('contacts', 'do_not_call_at', 'TEXT');
 addColumn('ai_agents', 'business_name', 'TEXT');                       // who the agent says it calls for
+// Call forwarding / tracking numbers (CallRail-style): a number that forwards every call to another
+// phone, while the app records, transcribes and logs it under a tracking source (e.g. "Google Ads").
+addColumn('phone_numbers', 'forward_to', 'TEXT');                      // E.164 number calls are sent to
+addColumn('phone_numbers', 'tracking_source', 'TEXT');                 // label shown on every call, e.g. "Google Ads"
+addColumn('phone_numbers', 'forward_whisper', 'INTEGER NOT NULL DEFAULT 1');    // tell the person answering where the call came from
+addColumn('phone_numbers', 'forward_screen', 'INTEGER NOT NULL DEFAULT 0');     // they must press 1 (so their voicemail can't take it)
+addColumn('phone_numbers', 'forward_disclosure', 'INTEGER NOT NULL DEFAULT 1'); // caller hears "this call may be recorded"
+addColumn('calls', 'tracking_source', 'TEXT');
+addColumn('calls', 'forwarded_to', 'TEXT');
+db.exec(`
+CREATE TABLE IF NOT EXISTS call_transcript_parts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  call_id INTEGER NOT NULL REFERENCES calls(id) ON DELETE CASCADE,
+  seq INTEGER,
+  role TEXT NOT NULL,             -- caller | team
+  text TEXT NOT NULL,
+  at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_transcript_parts_call ON call_transcript_parts(call_id);
+`);
+
+// Teammates don't need an email: someone added only so their calls are tracked gets no login.
+// Older databases required email + password, so rebuild the users table once (data is kept).
+const emailCol = db.prepare('PRAGMA table_info(users)').all().find((c) => c.name === 'email');
+if (emailCol && emailCol.notnull) {
+  const cols = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name).join(', ');
+  db.exec('PRAGMA foreign_keys = OFF');
+  try {
+    db.exec('BEGIN');
+    db.exec(`
+      CREATE TABLE users_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        email TEXT UNIQUE COLLATE NOCASE,
+        password_hash TEXT,
+        role TEXT NOT NULL DEFAULT 'agent',
+        identity TEXT NOT NULL UNIQUE,
+        default_number_id INTEGER,
+        cell_phone TEXT,
+        ring_cell INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'available',
+        active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      INSERT INTO users_new (${cols}) SELECT ${cols} FROM users;
+      DROP TABLE users;
+      ALTER TABLE users_new RENAME TO users;
+    `);
+    db.exec('COMMIT');
+    console.log('[db] Users can now be added without an email (tracked-only teammates)');
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  } finally {
+    db.exec('PRAGMA foreign_keys = ON');
+  }
+}
+// Team ringing places one call per phone ("leg"). The first person to take it wins (taken_leg);
+// when nobody does, taken_leg = 'none' so a late press of 1 can't grab a call that already moved on.
+addColumn('calls', 'taken_leg', 'TEXT');
+db.exec(`
+CREATE TABLE IF NOT EXISTS call_legs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  call_id INTEGER NOT NULL REFERENCES calls(id) ON DELETE CASCADE,
+  sid TEXT,
+  user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  target TEXT NOT NULL,           -- client:identity or a phone number
+  kind TEXT NOT NULL,             -- app | cell | extra
+  status TEXT NOT NULL DEFAULT 'queued',
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_call_legs_call ON call_legs(call_id);
+`);
+// A tracking number can forward to a teammate's cell, so its calls are logged under them.
+addColumn('phone_numbers', 'forward_user_id', 'INTEGER REFERENCES users(id) ON DELETE SET NULL');
+
+// Team calls ring people's cell phones, not just the app. Turned on once for every
+// existing number (each number can still switch it off); new numbers start with it on.
+if (!db.prepare("SELECT 1 FROM settings WHERE key = 'ring_cells_default_v1'").get()) {
+  db.exec('UPDATE phone_numbers SET ring_group_cells = 1');
+  db.prepare("INSERT INTO settings (key, value) VALUES ('ring_cells_default_v1', '1')").run();
+}
 
 // ---- tiny helpers -------------------------------------------------------
 const stmtCache = new Map();

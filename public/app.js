@@ -311,7 +311,7 @@
     $('#main').innerHTML = `
       <div class="page-head"><h2>Calls</h2><div class="spacer"></div>
         <div class="filters" id="callFilters">
-          ${[['all', 'All'], ['inbound', 'Inbound'], ['outbound', 'Outbound'], ['ai', 'AI calls'], ['missed', 'Missed & voicemail']].map(([k, l]) => `<button data-f="${k}" class="${S.callFilter === k ? 'active' : ''}">${l}</button>`).join('')}
+          ${[['all', 'All'], ['inbound', 'Inbound'], ['outbound', 'Outbound'], ['ai', 'AI calls'], ['tracked', 'Tracked / forwarded'], ['missed', 'Missed & voicemail']].map(([k, l]) => `<button data-f="${k}" class="${S.callFilter === k ? 'active' : ''}">${l}</button>`).join('')}
         </div>
       </div>
       <div class="card"><table class="list"><thead><tr><th></th><th>Who</th><th>Details</th><th>Result</th><th>When</th></tr></thead><tbody id="callRows"></tbody></table></div>`;
@@ -319,11 +319,13 @@
     api('/calls?limit=200').then((c) => { S.calls = c; renderCallRows(); renderRecent(); });
   }
 
-  function callTags(c) {
+  function callTags(c, { source = true } = {}) {
     const tags = [];
     tags.push(c.direction === 'inbound' ? '<span class="tag in">IN</span>' : '<span class="tag out">OUT</span>');
     if (c.kind === 'ai') tags.push('<span class="tag ai">AI</span>');
     if (c.kind === 'click_to_call') tags.push('<span class="tag">CELL</span>');
+    if (c.forwarded_to) tags.push('<span class="tag fwd">FWD</span>');
+    if (source && c.tracking_source) tags.push(`<span class="tag src">${esc(c.tracking_source)}</span>`);
     return tags.join(' ');
   }
   function statusTag(c) {
@@ -336,12 +338,12 @@
   function renderCallRows() {
     const el = $('#callRows'); if (!el) return;
     const f = S.callFilter;
-    const list = S.calls.filter((c) => f === 'all' || (f === 'ai' ? c.kind === 'ai' : f === 'missed' ? (c.voicemail || ['missed', 'no-answer'].includes(c.status)) : c.direction === f));
+    const list = S.calls.filter((c) => f === 'all' || (f === 'ai' ? c.kind === 'ai' : f === 'tracked' ? Boolean(c.forwarded_to || c.tracking_source) : f === 'missed' ? (c.voicemail || ['missed', 'no-answer'].includes(c.status)) : c.direction === f));
     el.innerHTML = list.map((c) => `
       <tr class="click" data-id="${c.id}">
-        <td style="white-space:nowrap">${callTags(c)}</td>
-        <td><strong>${esc(c.contact_name || fmtPhone(c.other_number))}</strong><div class="meta">${c.contact_name ? esc(fmtPhone(c.other_number)) + '<br>' : ''}via ${esc(fmtPhone(c.our_number))}</div></td>
-        <td class="small">${c.user_name ? esc(c.user_name) : c.ai_agent_name ? '🤖 ' + esc(c.ai_agent_name) : '<span class="muted">—</span>'}${c.summary ? `<div class="muted" style="max-width:380px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(c.summary)}</div>` : ''}</td>
+        <td style="white-space:nowrap">${callTags(c, { source: false })}</td>
+        <td style="white-space:nowrap"><strong>${esc(c.contact_name || fmtPhone(c.other_number))}</strong><div class="meta">${c.contact_name ? esc(fmtPhone(c.other_number)) + '<br>' : ''}via ${esc(fmtPhone(c.our_number))}${c.tracking_source ? ` · <strong>${esc(c.tracking_source)}</strong>` : ''}</div></td>
+        <td class="small">${c.user_name ? esc(c.user_name) : c.kind === 'forward' ? '📲 ' + esc(fmtPhone(c.forwarded_to)) : c.ai_agent_name ? '🤖 ' + esc(c.ai_agent_name) : '<span class="muted">—</span>'}${c.summary ? `<div class="muted" style="max-width:380px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(c.summary)}</div>` : ''}</td>
         <td>${statusTag(c)}${c.outcome ? `<div class="meta">${esc(c.outcome)}</div>` : ''}</td>
         <td class="meta" style="white-space:nowrap">${fmtDateTime(c.started_at)}</td>
       </tr>`).join('') || '<tr><td colspan="5" class="muted" style="text-align:center;padding:30px">No calls yet.</td></tr>';
@@ -356,7 +358,9 @@
       <div class="kv">
         <div>Number</div><div>${esc(fmtPhone(c.other_number))}</div>
         <div>Our line</div><div>${esc(fmtPhone(c.our_number))}</div>
-        <div>Handled by</div><div>${esc(c.user_name || (c.ai_agent_name ? 'AI: ' + c.ai_agent_name : '—'))}</div>
+        <div>Handled by</div><div>${esc(c.user_name || (c.kind === 'forward' ? 'Forwarded to ' + fmtPhone(c.forwarded_to) : c.ai_agent_name ? 'AI: ' + c.ai_agent_name : '—'))}</div>
+        ${c.tracking_source ? `<div>Tracking source</div><div>${esc(c.tracking_source)}</div>` : ''}
+        ${c.forwarded_to && c.kind !== 'forward' ? `<div>Forwarded to</div><div>${esc(fmtPhone(c.forwarded_to))} (no answer)</div>` : ''}
         <div>When</div><div>${fmtDateTime(c.started_at)}</div>
         <div>Length</div><div>${fmtDur(c.duration)}</div>
         ${c.outcome ? `<div>Outcome</div><div>${esc(c.outcome)}</div>` : ''}
@@ -369,7 +373,7 @@
       <div class="section-title">Notes</div>
       <textarea id="cdNotes" placeholder="Add notes…">${esc(c.notes || '')}</textarea>
       <button class="btn sm" id="cdSaveNotes" style="margin-top:6px">Save notes</button>
-      ${c.transcript && c.transcript.length ? `<div class="section-title">Transcript</div><div class="transcript">${c.transcript.map((t) => `<div class="t ${t.role}"><span class="who">${t.role === 'agent' ? 'AI agent' : 'Them'}</span>${esc(t.text)}</div>`).join('')}</div>` : ''}
+      ${c.transcript && c.transcript.length ? `<div class="section-title">Transcript</div><div class="transcript">${c.transcript.map((t) => `<div class="t ${esc(t.role)}"><span class="who">${t.role === 'agent' ? 'AI agent' : t.role === 'team' ? esc(c.user_name || (c.direction === 'inbound' ? 'Answered' : 'Our side')) : c.direction === 'inbound' ? 'Caller' : 'Them'}</span>${esc(t.text)}</div>`).join('')}</div>` : ''}
     </div>`);
     $('#cdClose', d).onclick = closeOverlay;
     $('#cdCall', d).onclick = () => { closeOverlay(); S.fromNumber = c.our_number || S.fromNumber; dialNumber(c.other_number); };
@@ -549,17 +553,18 @@
   async function renderAdmin() {
     const [users, numbers, settings, agents] = await Promise.all([api('/admin/users'), api('/admin/numbers'), api('/admin/settings'), api('/agents')]);
     S.numbers = numbers; S.agents = agents;
-    const modeLabel = { ring_all: 'Ring everyone available', user: 'Ring one person', ai: 'AI agent answers' };
+    const modeLabel = { ring_all: 'Ring everyone available', user: 'Ring one person', ai: 'AI agent answers', forward: 'Forwards to' };
+    const fwdLabel = (n) => `📲 <strong>Forwards to ${n.forward_user_name ? esc(n.forward_user_name) + ' · ' : ''}${esc(fmtPhone(n.forward_to))}</strong>${n.tracking_source ? ` <span class="tag">${esc(n.tracking_source)}</span>` : ''}<div class="meta">Recorded, transcribed and logged</div>`;
     $('#main').innerHTML = `
       <div class="page-head"><h2>Admin</h2></div>
       ${S.twilioConfigured ? '' : '<div class="banner">Twilio isn’t connected yet — add TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN in Railway, then redeploy.</div>'}
 
       <div class="section-title">Phone numbers</div>
       <div class="card">
-        <table class="list"><thead><tr><th>Number</th><th>When someone calls</th><th>AI backup</th><th></th></tr></thead><tbody>
+        <table class="list"><thead><tr><th>Number</th><th>When someone calls</th><th>Cells · AI backup</th><th></th></tr></thead><tbody>
         ${numbers.map((n) => `<tr><td><strong>${esc(fmtPhone(n.number))}</strong><div class="meta">${esc(n.friendly_name || '')}</div></td>
-          <td>${n.inbound_mode !== 'ai' && n.ring_group_enabled ? ringGroupLabel(n, users) : esc(modeLabel[n.inbound_mode]) + (n.inbound_mode === 'user' ? ': ' + esc(n.assigned_user_name || '—') : '') + (n.inbound_mode === 'ai' ? ': ' + esc(n.ai_agent_name || 'first active agent') : '')}</td>
-          <td class="small">${n.ai_on_no_answer && n.ai_agent_name ? '🤖 ' + esc(n.ai_agent_name) + ' if nobody answers' : '<span class="muted">Voicemail if nobody answers</span>'}</td>
+          <td>${n.inbound_mode === 'forward' ? fwdLabel(n) : n.inbound_mode !== 'ai' && n.ring_group_enabled ? ringGroupLabel(n, users) : esc(modeLabel[n.inbound_mode]) + (n.inbound_mode === 'user' ? ': ' + esc(n.assigned_user_name || '—') : '') + (n.inbound_mode === 'ai' ? ': ' + esc(n.ai_agent_name || 'first active agent') : '')}</td>
+          <td class="small">${n.inbound_mode !== 'ai' && n.inbound_mode !== 'forward' ? (n.ring_group_cells ? '📱 Cells ring too<br>' : '<span class="muted">App only (cells off)</span><br>') : ''}${n.ai_on_no_answer && n.ai_agent_name ? '🤖 ' + esc(n.ai_agent_name) + ' if nobody answers' : '<span class="muted">Voicemail if nobody answers</span>'}</td>
           <td style="text-align:right"><button class="btn sm" data-num="${n.id}">Edit</button></td></tr>`).join('') || '<tr><td colspan="4" class="muted" style="padding:20px;text-align:center">No numbers yet — buy one or sync from Twilio.</td></tr>'}
         </tbody></table>
         <div class="card-pad row" style="border-top:1px solid var(--line);justify-content:flex-start"><button class="btn" id="syncNums" style="flex:0;white-space:nowrap">↻ Sync from Twilio</button><button class="btn primary" id="buyNum" style="flex:0;white-space:nowrap">+ Buy a number</button></div>
@@ -568,7 +573,7 @@
       <div class="section-title">Team</div>
       <div class="card">
         <table class="list"><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Cell</th><th>Default line</th><th></th></tr></thead><tbody>
-        ${users.map((u) => `<tr><td><strong>${esc(u.name)}</strong> ${u.active ? '' : '<span class="tag">disabled</span>'}</td><td>${esc(u.email)}</td><td>${esc(u.role)}</td><td>${esc(fmtPhone(u.cell_phone || ''))}</td>
+        ${users.map((u) => `<tr><td><strong>${esc(u.name)}</strong> ${u.active ? '' : '<span class="tag">disabled</span>'}</td><td>${u.can_login ? esc(u.email) : '<span class="tag">Tracked only · no login</span>'}</td><td>${esc(u.role)}</td><td>${esc(fmtPhone(u.cell_phone || ''))}</td>
           <td>${esc(fmtPhone((numbers.find((n) => n.id === u.default_number_id) || {}).number || '')) || '<span class="muted">auto</span>'}</td>
           <td style="text-align:right"><button class="btn sm" data-user="${u.id}">Edit</button></td></tr>`).join('')}
         </tbody></table>
@@ -603,7 +608,7 @@
     const ids = parseList(n.ring_group_user_ids);
     const names = users.filter((u) => ids.includes(u.id)).map((u) => u.name);
     const extra = parseList(n.ring_group_extra).map(fmtPhone);
-    return `<strong>Ring group</strong> (first to answer gets it): ${esc([...names, ...extra].join(', ') || '—')}${n.ring_group_cells ? ' <span class="meta">+ their cells</span>' : ''}`;
+    return `<strong>Ring group</strong> (first to answer gets it): ${esc([...names, ...extra].join(', ') || '—')}`;
   }
 
   function numberModal(n, users, agents) {
@@ -618,18 +623,37 @@
           <option value="ring_all" ${n.inbound_mode === 'ring_all' ? 'selected' : ''}>Ring everyone who is Available</option>
           <option value="user" ${n.inbound_mode === 'user' ? 'selected' : ''}>Ring one person</option>
           <option value="ai" ${n.inbound_mode === 'ai' ? 'selected' : ''}>AI agent answers every call</option>
+          <option value="forward" ${n.inbound_mode === 'forward' ? 'selected' : ''}>Forward to another phone (tracking number)</option>
         </select>
+
+        <div class="card card-pad" style="margin-top:14px;box-shadow:none" id="fwdBox">
+          <p class="meta" style="margin:0 0 4px">Every call rings the phone below. The app records it, transcribes both sides, writes a summary and saves it in Calls — like CallRail.</p>
+          <div class="row">
+            <div><label>Forward calls to</label>
+              <select name="forward_user_id" id="fwdWho"><option value="">Another phone number…</option>${users.filter((u) => u.active).map((u) => `<option value="${u.id}" ${u.id === n.forward_user_id ? 'selected' : ''} ${u.cell_phone ? '' : 'disabled'}>${esc(u.name)}${u.cell_phone ? ' — ' + esc(fmtPhone(u.cell_phone)) : ' (no cell saved)'}</option>`).join('')}</select>
+              <input type="tel" name="forward_to" id="fwdNum" style="margin-top:6px" value="${esc(n.forward_to && !n.forward_user_id ? fmtPhone(n.forward_to) : '')}" placeholder="(254) 555-0123">
+              <div class="meta" id="fwdWhoNote" style="margin-top:4px">Calls are logged under this teammate.</div></div>
+            <div><label>Tracking source (shown on each call)</label><input type="text" name="tracking_source" value="${esc(n.tracking_source || '')}" placeholder="e.g. Google Ads, Website, Yard sign"></div>
+          </div>
+          <label class="check"><input type="checkbox" name="forward_whisper" ${n.forward_whisper === 0 ? '' : 'checked'}> Tell the person answering where the call came from (only they hear it)</label>
+          <label class="check"><input type="checkbox" name="forward_screen" ${n.forward_screen ? 'checked' : ''}> They must press 1 to take it — so a cell's voicemail can't pick up; missed calls go to Rise Dialer voicemail</label>
+          <label class="check"><input type="checkbox" name="forward_disclosure" ${n.forward_disclosure === 0 ? '' : 'checked'}> Caller hears "This call may be recorded" first</label>
+        </div>
 
         <div class="card card-pad" style="margin-top:14px;box-shadow:none" id="rgBox">
           <label class="check" style="margin:0"><input type="checkbox" name="ring_group_enabled" id="rgToggle" ${n.ring_group_enabled ? 'checked' : ''}><span><strong>Ring a group</strong> — everyone picked rings at once; the first to answer gets the call</span></label>
           <div id="rgFields" class="${n.ring_group_enabled ? '' : 'hidden'}">
             <label>Who rings</label>
-            ${users.filter((u) => u.active).map((u) => `<label class="check" style="margin:4px 0"><input type="checkbox" name="rg_user" value="${u.id}" ${groupIds.includes(u.id) ? 'checked' : ''}> ${esc(u.name)}${u.cell_phone ? ` <span class="meta">${esc(fmtPhone(u.cell_phone))}</span>` : ' <span class="meta">(no cell saved)</span>'}</label>`).join('')}
-            <label class="check" style="margin-top:10px"><input type="checkbox" name="ring_group_cells" ${n.ring_group_cells ? 'checked' : ''}> Also ring their cell phones</label>
+            ${users.filter((u) => u.active).map((u) => `<label class="check" style="margin:4px 0"><input type="checkbox" name="rg_user" value="${u.id}" ${groupIds.includes(u.id) ? 'checked' : ''}> ${esc(u.name)}${u.cell_phone ? ` <span class="meta">${esc(fmtPhone(u.cell_phone))}</span>` : ' <span class="meta">(no cell saved)</span>'}${u.can_login ? '' : ' <span class="meta">· no login, rings their cell only</span>'}</label>`).join('')}
             <label>Extra numbers to ring (optional, one per line)</label>
             <textarea name="ring_group_extra" style="min-height:60px" placeholder="(254) 555-0123">${esc(groupExtra)}</textarea>
             <p class="meta" style="margin:6px 0 0">Cell phones hear “Business call — press 1 to take it,” so a cell’s own voicemail can’t grab the call. Teammates set to Away are skipped. Up to 10 phones ring at once for 30 seconds.</p>
           </div>
+        </div>
+
+        <div id="cellsBox">
+          <label class="check"><input type="checkbox" name="ring_group_cells" ${n.ring_group_cells ? 'checked' : ''}> <span><strong>Ring cell phones too</strong> — everyone who rings also gets a call on their cell (they press 1 to take it). Calls are recorded and transcribed either way.</span></label>
+          <p class="meta" style="margin:2px 0 0">Only teammates with a cell saved (Admin → Team). Teammates with no login always ring on their cell.</p>
         </div>
 
         <div id="oneUser">
@@ -639,6 +663,7 @@
         <label>AI agent</label>
         <select name="ai_agent_id"><option value="">None</option>${agents.map((a) => `<option value="${a.id}" ${a.id === n.ai_agent_id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>
         <label class="check"><input type="checkbox" name="ai_on_no_answer" ${n.ai_on_no_answer ? 'checked' : ''}> If nobody picks up, the AI agent answers (instead of voicemail)</label>
+        <p class="meta" style="margin:2px 0 0">Rings for about 30 seconds first. No agent picked = the Receptionist. On a forwarding number, the person answering will have to press 1, so their cell's voicemail can't take the call before the AI does.</p>
         <div class="err" id="nErr"></div>
         <div class="row" style="margin-top:10px"><button class="btn primary" type="submit">Save</button><button class="btn" type="button" id="nCancel">Cancel</button></div>
       </form>`, { center: true });
@@ -646,11 +671,16 @@
     const form = $('#nForm', m);
     const sync = () => {
       const ai = form.inbound_mode.value === 'ai';
-      $('#rgBox', m).classList.toggle('hidden', ai);
+      const fwd = form.inbound_mode.value === 'forward';
+      $('#fwdBox', m).classList.toggle('hidden', !fwd);
+      const who = Boolean(form.forward_user_id.value);
+      $('#fwdNum', m).classList.toggle('hidden', who); $('#fwdWhoNote', m).classList.toggle('hidden', !who);
+      $('#rgBox', m).classList.toggle('hidden', ai || fwd);
+      $('#cellsBox', m).classList.toggle('hidden', ai || fwd);
       $('#rgFields', m).classList.toggle('hidden', !$('#rgToggle', m).checked);
-      $('#oneUser', m).classList.toggle('hidden', ai || $('#rgToggle', m).checked || form.inbound_mode.value !== 'user');
+      $('#oneUser', m).classList.toggle('hidden', ai || fwd || $('#rgToggle', m).checked || form.inbound_mode.value !== 'user');
     };
-    form.inbound_mode.onchange = sync; $('#rgToggle', m).onchange = sync; sync();
+    form.inbound_mode.onchange = sync; $('#rgToggle', m).onchange = sync; form.forward_user_id.onchange = sync; sync();
     form.onsubmit = async (e) => {
       e.preventDefault();
       const f = formData(e.target);
@@ -660,6 +690,9 @@
           friendly_name: f.friendly_name, inbound_mode: f.inbound_mode, assigned_user_id: f.assigned_user_id ? Number(f.assigned_user_id) : null,
           ai_agent_id: f.ai_agent_id ? Number(f.ai_agent_id) : null, ai_on_no_answer: !!f.ai_on_no_answer,
           ring_group_enabled: !!f.ring_group_enabled, ring_group_user_ids: rgUsers, ring_group_cells: !!f.ring_group_cells, ring_group_extra: f.ring_group_extra || '',
+          forward_user_id: f.forward_user_id ? Number(f.forward_user_id) : null,
+          forward_to: f.forward_user_id ? undefined : (f.forward_to || ''), tracking_source: f.tracking_source || '',
+          forward_whisper: !!f.forward_whisper, forward_screen: !!f.forward_screen, forward_disclosure: !!f.forward_disclosure,
         } });
         closeOverlay(); toast('Saved'); renderAdmin();
       } catch (err) { $('#nErr', m).textContent = err.message; }
@@ -676,7 +709,8 @@
         <button class="btn" type="submit" style="flex:0">Search</button>
       </form>
       <div id="bRes" style="margin-top:14px"></div>
-      <p class="meta">Local numbers are about $1.15/month on Twilio. Texting to US phones requires A2P 10DLC registration in Twilio (see the setup guide).</p>`, { center: true });
+      <p class="meta">Local numbers are about $1.15/month on Twilio. Texting to US phones requires A2P 10DLC registration in Twilio (see the setup guide).</p>
+      <p class="meta">Want a tracking number? Buy one here, then pick “Forward to another phone” on the next screen.</p>`, { center: true });
     $('#bForm', m).onsubmit = async (e) => {
       e.preventDefault();
       const f = formData(e.target);
@@ -687,7 +721,13 @@
         $$('[data-buy]', m).forEach((b) => b.onclick = async () => {
           if (!confirm(`Buy ${fmtPhone(b.dataset.buy)}? Twilio will bill your account.`)) return;
           b.disabled = true;
-          try { await api('/admin/numbers/buy', { body: { number: b.dataset.buy } }); closeOverlay(); toast('Number added and connected'); const me = await api('/me'); S.numbers = me.numbers; renderAdmin(); renderPhone(); }
+          try {
+            const bought = await api('/admin/numbers/buy', { body: { number: b.dataset.buy } });
+            closeOverlay(); toast('Number added — now choose what happens when it rings');
+            const me = await api('/me'); S.numbers = me.numbers;
+            await renderAdmin(); renderPhone();
+            const edit = document.querySelector(`[data-num="${bought.id}"]`); if (edit) edit.click();
+          }
           catch (err) { toast(err.message); b.disabled = false; }
         });
       } catch (err) { $('#bRes', m).innerHTML = `<div class="err">${esc(err.message)}</div>`; }
@@ -699,10 +739,11 @@
     const m = openOverlay(`
       <h3>${u ? 'Edit teammate' : 'Add teammate'}</h3>
       <form id="uForm">
-        <div class="row"><div><label>Name</label><input type="text" name="name" value="${esc(x.name || '')}" required></div><div><label>Email (their login)</label><input type="email" name="email" value="${esc(x.email || '')}" required></div></div>
-        <div class="row"><div><label>${u ? 'Reset password (optional)' : 'Temporary password'}</label><input type="text" name="password" ${u ? '' : 'required minlength="8"'}></div>
+        <p class="meta" style="margin:0 0 4px">Leave email blank to just <strong>track their calls</strong> — they get no login and can't see anything. Add an email + password only if they should use Rise Dialer themselves.</p>
+        <div class="row"><div><label>Name</label><input type="text" name="name" value="${esc(x.name || '')}" required></div><div><label>Email (optional — only for a login)</label><input type="email" name="email" value="${esc(x.email || '')}" placeholder="Blank = tracked only, no login"></div></div>
+        <div class="row"><div><label>${u && x.can_login ? 'Reset password (optional)' : 'Temporary password (only with an email)'}</label><input type="text" name="password" minlength="8"></div>
           <div><label>Role</label><select name="role"><option value="agent" ${x.role !== 'admin' ? 'selected' : ''}>Team member</option><option value="admin" ${x.role === 'admin' ? 'selected' : ''}>Admin</option></select></div></div>
-        <div class="row"><div><label>Cell phone</label><input type="tel" name="cell_phone" value="${esc(x.cell_phone || '')}"></div>
+        <div class="row"><div><label>Cell phone (the phone their tracked calls ring)</label><input type="tel" name="cell_phone" value="${esc(x.cell_phone || '')}"></div>
           <div><label>Default line</label><select name="default_number_id"><option value="">Automatic</option>${S.numbers.map((n) => `<option value="${n.id}" ${n.id === x.default_number_id ? 'selected' : ''}>${esc(fmtPhone(n.number))}</option>`).join('')}</select></div></div>
         <label class="check"><input type="checkbox" name="ring_cell" ${x.ring_cell ? 'checked' : ''}> Also ring their cell on team calls</label>
         ${u ? `<label class="check"><input type="checkbox" name="active" ${x.active ? 'checked' : ''}> Account active</label>` : ''}
@@ -715,7 +756,7 @@
       const f = formData(e.target);
       try {
         await api('/admin/users', { body: { ...f, id: x.id, password: f.password || undefined, default_number_id: f.default_number_id ? Number(f.default_number_id) : null, ring_cell: !!f.ring_cell, active: u ? !!f.active : undefined } });
-        closeOverlay(); toast(u ? 'Saved' : `Added — send ${f.email} their temporary password`); renderAdmin();
+        closeOverlay(); toast(u ? 'Saved' : f.email ? `Added — send ${f.email} their temporary password` : `Added ${f.name} — tracked only, no login`); renderAdmin();
       } catch (err) { $('#uErr', m).textContent = err.message; }
     };
   }
@@ -742,9 +783,18 @@
     }
   }
 
+  // Team calls ring each phone separately, so the app's incoming call comes from our own
+  // business number. Show who is really calling (the newest ringing call on that line).
+  function realCaller(from) {
+    const num = String(from || '').replace(/^client:/, '');
+    if (!S.numbers.some((n) => n.number === num)) return num;
+    const c = S.calls.find((x) => x.direction === 'inbound' && x.our_number === num && ['ringing', 'queued', 'initiated'].includes(x.status));
+    return c ? c.other_number : num;
+  }
+
   function onIncoming(call) {
     S.incoming = call;
-    const from = call.parameters.From;
+    const from = realCaller(call.parameters.From);
     notify('Incoming call', label(from));
     call.on('cancel', () => { S.incoming = null; renderPhone(); });
     call.on('disconnect', () => { S.incoming = null; renderPhone(); });
@@ -782,7 +832,7 @@
     const head = `<h3>Phone</h3><div class="phone-status"><span class="dot ${ready ? 'on' : 'off'}"></span>${ready ? 'Browser phone ready' : !S.twilioConfigured ? 'Twilio not connected' : S.deviceState === 'error' ? 'Browser phone offline — reload the page, or use Ring my cell' : 'Connecting…'}</div>`;
 
     if (S.incoming) {
-      const from = S.incoming.parameters.From;
+      const from = realCaller(S.incoming.parameters.From);
       el.innerHTML = `${head}<div class="active-call ringing"><div class="avatar">${esc(initials(contactName(from)))}</div><div class="who">${esc(label(from))}</div><div class="meta">Incoming call${contactName(from) ? ' · ' + esc(fmtPhone(from)) : ''}</div>
         <div class="ctrls"><button class="round answer" id="pAccept" title="Answer">📞</button><button class="round hang" id="pReject" title="Decline">✕</button></div></div>`;
       $('#pAccept').onclick = () => { const c = S.incoming; S.incoming = null; c.accept(); bindCall(c, from); S.callState = 'live'; S.callStart = Date.now(); renderPhone(); };

@@ -94,7 +94,7 @@ async function syncNumbers() {
   for (const n of nums) {
     const existing = get('SELECT id FROM phone_numbers WHERE number = ?', n.phoneNumber);
     if (existing) run('UPDATE phone_numbers SET twilio_sid = ?, friendly_name = COALESCE(friendly_name, ?) WHERE id = ?', n.sid, n.friendlyName, existing.id);
-    else run('INSERT INTO phone_numbers (number, friendly_name, twilio_sid) VALUES (?, ?, ?)', n.phoneNumber, n.friendlyName, n.sid);
+    else run('INSERT INTO phone_numbers (number, friendly_name, twilio_sid, ring_group_cells) VALUES (?, ?, ?, 1)', n.phoneNumber, n.friendlyName, n.sid);
     await configureNumberWebhooks(n.sid);
   }
   return all('SELECT * FROM phone_numbers ORDER BY id');
@@ -112,7 +112,7 @@ async function searchNumbers({ areaCode, contains, tollFree }) {
 async function buyNumber(number) {
   const n = await client().incomingPhoneNumbers.create({ phoneNumber: number, friendlyName: `Rise Dialer ${number}` });
   await configureNumberWebhooks(n.sid);
-  run('INSERT OR IGNORE INTO phone_numbers (number, friendly_name, twilio_sid) VALUES (?, ?, ?)', n.phoneNumber, n.friendlyName, n.sid);
+  run('INSERT OR IGNORE INTO phone_numbers (number, friendly_name, twilio_sid, ring_group_cells) VALUES (?, ?, ?, 1)', n.phoneNumber, n.friendlyName, n.sid);
   return get('SELECT * FROM phone_numbers WHERE number = ?', n.phoneNumber);
 }
 
@@ -133,6 +133,30 @@ async function startAiCall({ from, to, callId }) {
   });
 }
 
+// ---- Team ringing: one separate call per phone ---------------------------
+// The caller waits in a queue (hearing ringing) while each teammate's app and cell get their
+// own call. A cell's voicemail picking up only ends that one call — everyone else keeps ringing.
+async function placeLeg({ from, to, url, statusCallback, timeout = 30 }) {
+  return client().calls.create({
+    from, to, timeout,
+    url, method: 'POST',
+    statusCallback, statusCallbackMethod: 'POST',
+    statusCallbackEvent: ['answered', 'completed'],
+  });
+}
+
+// Stop a leg that's still ringing (canceled) or already picked up (completed).
+async function endCall(sid) {
+  if (!sid) return;
+  try { await client().calls(sid).update({ status: 'canceled' }); return; } catch {}
+  try { await client().calls(sid).update({ status: 'completed' }); } catch {}
+}
+
+async function removeQueue(sid) {
+  if (!sid) return;
+  try { await client().queues(sid).remove(); } catch {}
+}
+
 // Ring the user's cell first; when they pick up, connect them to the other person.
 async function startClickToCall({ from, userCell, to, callId }) {
   return client().calls.create({
@@ -145,5 +169,5 @@ async function startClickToCall({ from, userCell, to, callId }) {
 module.exports = {
   client, isConfigured, ensureVoiceSetup, accessToken, validateTwilio,
   syncNumbers, searchNumbers, buyNumber, configureNumberWebhooks,
-  sendSms, startAiCall, startClickToCall, url, twilio,
+  sendSms, startAiCall, startClickToCall, placeLeg, endCall, removeQueue, url, twilio,
 };

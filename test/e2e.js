@@ -64,6 +64,11 @@ tw.syncNumbers = async () => [];
 tw.sendSms = async (p) => { sent.sms.push(p); return { sid: 'SM' + sent.sms.length, status: 'queued' }; };
 tw.startAiCall = async (p) => { sent.calls.push({ type: 'ai', ...p }); return { sid: 'CAai' + p.callId, status: 'queued' }; };
 tw.startClickToCall = async (p) => { sent.calls.push({ type: 'c2c', ...p }); return { sid: 'CAc2c' + p.callId, status: 'queued' }; };
+sent.legs = []; sent.ended = [];
+tw.placeLeg = async (p) => { sent.legs.push(p); return { sid: 'CL' + sent.legs.length, status: 'queued' }; };
+tw.endCall = async (sid) => { sent.ended.push(sid); };
+tw.removeQueue = async () => {};
+require('../src/ringing').startDelayMs = 0;
 const { run } = require('../src/db');
 run("INSERT INTO phone_numbers (number, friendly_name, twilio_sid, inbound_mode) VALUES ('+12545550100', 'Main line', 'PN1', 'ring_all')");
 run("INSERT INTO phone_numbers (number, friendly_name, twilio_sid, inbound_mode) VALUES ('+12545550199', 'AI line', 'PN2', 'ai')");
@@ -144,59 +149,118 @@ const ok = (name) => { passed++; console.log('  ✓', name); };
   const c1 = calls.find((c) => c.call_sid === 'CAout1');
   assert.equal(c1.status, 'completed'); assert.equal(c1.duration, 95); assert.equal(c1.contact_name, 'Maria Lopez'); ok('call logged with status, duration, contact');
 
-  console.log('Inbound calls');
-  const inc = await hook('/twilio/voice/incoming', { From: '+15125559999', To: '+12545550100', CallSid: 'CAin1' });
-  assert.ok(inc.text.includes('<Client') && inc.text.includes('stephanie') && inc.text.includes('joseph_dittman')); ok('ring_all rings every available teammate');
-  const inCall = (await api('/calls')).data.find((c) => c.call_sid === 'CAin1');
-  const missed = await hook(`/twilio/voice/dial-done?callId=${inCall.id}&stage=inbound`, { DialCallStatus: 'no-answer' });
-  assert.ok(missed.text.includes('<Record')); ok('nobody answers → voicemail');
-  await hook(`/twilio/voice/voicemail?callId=${inCall.id}`, { RecordingUrl: 'https://api.twilio.com/rec/RE1', RecordingSid: 'RE1', RecordingDuration: '12' });
-  await hook(`/twilio/voice/voicemail-text?callId=${inCall.id}`, { TranscriptionText: 'Call me back about my roof' });
+  console.log('Inbound calls (each phone gets its own call)');
+  // Helper: a call comes in; returns the TwiML and the separate calls placed to each phone.
+  const ringIn = async (params) => {
+    const before = sent.legs.length;
+    const r = await hook('/twilio/voice/incoming', params);
+    await sleep(80);
+    const row = (await api('/calls')).data.find((c) => c.call_sid === params.CallSid);
+    return { text: r.text, legs: sent.legs.slice(before), row };
+  };
+  const legQ = (leg) => Object.fromEntries(new URL(leg.url).searchParams); // callId, legId, userId
+  const inc = await ringIn({ From: '+15125559999', To: '+12545550100', CallSid: 'CAin1' });
+  assert.ok(inc.text.includes('<Enqueue') && inc.text.includes('/twilio/voice/wait') && !inc.text.includes('<Dial')); ok('caller is put on hold (hearing ringing), not into one big dial');
+  assert.deepEqual(inc.legs.map((l) => l.to).sort(), ['client:joseph_dittman', 'client:stephanie']); ok('ring_all rings every available teammate, each as its own call');
+  assert.ok(inc.legs.every((l) => l.from === '+12545550100' && l.url.includes('/twilio/voice/accept'))); ok('app calls come from the business line and connect on answer');
+  let w = await hook(`/twilio/voice/wait?callId=${inc.row.id}`, { QueueTime: '0' });
+  assert.ok(w.text.includes('<Play>') && w.text.includes('/ringback.wav')); ok('caller hears ringing while waiting');
+  w = await hook(`/twilio/voice/wait?callId=${inc.row.id}`, { QueueTime: '30' });
+  assert.ok(w.text.includes('<Leave')); ok('after 30 seconds with no answer the caller moves on');
+  const missed = await hook(`/twilio/voice/queue-done?callId=${inc.row.id}&stage=inbound`, { QueueResult: 'leave', QueueSid: 'QU1' });
+  assert.ok(missed.text.includes('<Record') && missed.text.includes('<Stop><Transcription')); ok('nobody answers → voicemail');
+  await sleep(30);
+  assert.ok(sent.ended.includes('CL1') && sent.ended.includes('CL2')); ok('phones still ringing are stopped');
+  const lateAccept = await hook(`/twilio/voice/accept?callId=${inc.row.id}&legId=${legQ(inc.legs[0]).legId}`, {});
+  assert.ok(lateAccept.text.includes('already answered') && lateAccept.text.includes('<Hangup')); ok("answering after it went to voicemail doesn't grab the caller");
+  await hook(`/twilio/voice/voicemail?callId=${inc.row.id}`, { RecordingUrl: 'https://api.twilio.com/rec/RE1', RecordingSid: 'RE1', RecordingDuration: '12' });
+  await hook(`/twilio/voice/voicemail-text?callId=${inc.row.id}`, { TranscriptionText: 'Call me back about my roof' });
   await hook('/twilio/voice/status', { CallSid: 'CAin1', CallStatus: 'completed', CallDuration: '30' });
-  const vm = (await api('/calls/' + inCall.id)).data;
+  const vm = (await api('/calls/' + inc.row.id)).data;
   assert.equal(vm.voicemail, 1); assert.equal(vm.status, 'voicemail'); assert.ok(vm.summary.includes('roof')); ok('voicemail saved with transcription (status kept)');
+
+  // Answered in the browser app
+  const appIn = await ringIn({ From: '+15125559998', To: '+12545550100', CallSid: 'CAin1b' });
+  const steph = appIn.legs.find((l) => l.to === 'client:stephanie');
+  const acc = await hook(`/twilio/voice/accept?callId=${appIn.row.id}&legId=${legQ(steph).legId}&userId=${legQ(steph).userId}`, {});
+  assert.ok(acc.text.includes(`<Queue>rise-call-${appIn.row.id}</Queue>`) && acc.text.includes('record="record-from-answer-dual"')); ok('answering in the app connects to the waiting caller, recorded');
+  await sleep(30);
+  const josephLeg = appIn.legs.find((l) => l.to === 'client:joseph_dittman');
+  assert.ok(sent.ended.length >= 3); assert.equal((await api('/calls/' + appIn.row.id)).data.user_name, 'Stephanie'); ok('everyone else stops ringing; call logged under who answered');
+  const second = await hook(`/twilio/voice/accept?callId=${appIn.row.id}&legId=${legQ(josephLeg).legId}`, {});
+  assert.ok(second.text.includes('already answered')); ok('a second person answering is told someone already has it');
+  await hook(`/twilio/voice/recording?callId=${appIn.row.id}`, { CallSid: 'CLother', RecordingStatus: 'completed', RecordingSid: 'REapp', RecordingUrl: 'https://api.twilio.com/rec/REapp' });
+  const qDone = await hook(`/twilio/voice/queue-done?callId=${appIn.row.id}&stage=inbound`, { QueueResult: 'bridged', QueueSid: 'QU2' });
+  assert.ok(qDone.text.includes('<Hangup')); const appRow = (await api('/calls/' + appIn.row.id)).data;
+  assert.equal(appRow.status, 'completed'); assert.ok(appRow.has_recording); ok('after the call: completed + recording saved to the right call');
 
   // AI backup when nobody answers
   await api('/admin/numbers/1', { ai_agent_id: 1, ai_on_no_answer: true });
-  await hook('/twilio/voice/incoming', { From: '+15125558888', To: '+12545550100', CallSid: 'CAin2' });
-  const in2 = (await api('/calls')).data.find((c) => c.call_sid === 'CAin2');
-  const aiBackup = await hook(`/twilio/voice/dial-done?callId=${in2.id}&stage=inbound`, { DialCallStatus: 'no-answer' });
+  const in2 = await ringIn({ From: '+15125558888', To: '+12545550100', CallSid: 'CAin2' });
+  const aiBackup = await hook(`/twilio/voice/queue-done?callId=${in2.row.id}&stage=inbound`, { QueueResult: 'leave' });
   assert.ok(aiBackup.text.includes('<ConversationRelay') && aiBackup.text.includes('ElevenLabs')); ok('nobody answers → AI agent picks up (ConversationRelay + ElevenLabs)');
+  assert.equal((await api('/calls/' + in2.row.id)).data.kind, 'ai'); ok('logged as an AI call');
+
+  // Caller hangs up while it's ringing
+  const hung = await ringIn({ From: '+15125558887', To: '+12545550100', CallSid: 'CAin2b' });
+  await hook(`/twilio/voice/queue-done?callId=${hung.row.id}&stage=inbound`, { QueueResult: 'hangup' });
+  assert.equal((await api('/calls/' + hung.row.id)).data.status, 'missed'); ok('caller hangs up while ringing → missed, phones stop');
 
   // Away teammate is skipped
   await api('/me', { status: 'away' });
-  const inc3 = await hook('/twilio/voice/incoming', { From: '+15125557777', To: '+12545550100', CallSid: 'CAin3' });
-  assert.ok(!inc3.text.includes('joseph_dittman') && inc3.text.includes('stephanie')); ok('"Away" teammate is skipped');
+  const inc3 = await ringIn({ From: '+15125557777', To: '+12545550100', CallSid: 'CAin3' });
+  assert.deepEqual(inc3.legs.map((l) => l.to), ['client:stephanie']); ok('"Away" teammate is skipped');
   await api('/me', { status: 'available' });
 
-  console.log('Ring groups');
+  console.log('Ring groups + cells');
   await api('/admin/numbers/1', { ai_on_no_answer: false });
   const bad = await api('/admin/numbers/1', { ring_group_enabled: true, ring_group_user_ids: [], ring_group_extra: '' });
   assert.equal(bad.status, 400); ok('ring group with nobody in it is refused');
   const badNum = await api('/admin/numbers/1', { ring_group_enabled: true, ring_group_user_ids: [2], ring_group_extra: 'call me' });
   assert.equal(badNum.status, 400); ok('invalid extra number refused');
-  const rg = await api('/admin/numbers/1', { ring_group_enabled: true, ring_group_user_ids: [2], ring_group_cells: true, ring_group_extra: '(254) 555-0177\n254-555-0177' });
+  const rg = await api('/admin/numbers/1', { ring_group_enabled: true, ring_group_user_ids: [2, 1], ring_group_cells: true, ring_group_extra: '(254) 555-0177\n254-555-0177' });
   assert.equal(rg.status, 200, JSON.stringify(rg.data)); assert.equal(JSON.parse(rg.data.ring_group_extra).length, 2);
-  let grp = await hook('/twilio/voice/incoming', { From: '+15125556666', To: '+12545550100', CallSid: 'CArg1' });
-  assert.ok(grp.text.includes('>stephanie</Client>') && !grp.text.includes('joseph_dittman')); ok('only the picked teammate rings in the browser');
-  assert.ok(grp.text.includes('+12545550111</Number>')); ok('their cell rings at the same time');
-  assert.equal((grp.text.match(/\+12545550177<\/Number>/g) || []).length, 1); ok('extra number rings once (duplicates removed)');
-  assert.ok(/<Number url="[^"]*\/twilio\/voice\/screen\?callId=\d+&amp;userId=2"/.test(grp.text)); ok('cells get press-1 screening');
-  const rgCall = (await api('/calls')).data.find((c) => c.call_sid === 'CArg1');
-  const scr = await hook(`/twilio/voice/screen?callId=${rgCall.id}&userId=2`, {});
-  assert.ok(scr.text.includes('<Gather') && scr.text.includes('Press 1') && scr.text.includes('<Hangup')); ok('screen asks to press 1, drops leg if no answer (voicemail)');
-  const take = await hook(`/twilio/voice/screen-result?callId=${rgCall.id}&userId=2`, { Digits: '1' });
-  assert.ok(!take.text.includes('Hangup')); assert.equal((await api('/calls/' + rgCall.id)).data.user_name, 'Stephanie'); ok('pressing 1 connects + logs who took it');
-  const skip = await hook(`/twilio/voice/screen-result?callId=${rgCall.id}`, { Digits: '9' });
-  assert.ok(skip.text.includes('<Hangup')); ok('any other key declines that leg');
-  await api('/admin/users', { id: 2, status: 'away' }); // admin edit ignores status; set via db
+  let grp = await ringIn({ From: '+15125556666', To: '+12545550100', CallSid: 'CArg1' });
+  const tos = grp.legs.map((l) => l.to);
+  assert.ok(tos.includes('client:stephanie') && tos.includes('client:joseph_dittman')); ok('picked teammates ring in the app');
+  assert.ok(tos.includes('+12545550111') && tos.includes('+18325035866')); ok('their cells ring at the same time');
+  assert.equal(tos.filter((t) => t === '+12545550177').length, 1); ok('extra number rings once (duplicates removed)');
+  assert.ok(grp.legs.filter((l) => !l.to.startsWith('client:')).every((l) => l.url.includes('/twilio/voice/screen'))); ok('cells get press-1 screening');
+  const stephCell = grp.legs.find((l) => l.to === '+12545550111');
+  const josephCell = grp.legs.find((l) => l.to === '+18325035866');
+  const scr = await hook(`/twilio/voice/screen?callId=${grp.row.id}&userId=2&legId=${legQ(stephCell).legId}`, {});
+  assert.ok(scr.text.includes('<Gather') && scr.text.includes('Press 1') && scr.text.includes('<Hangup') && scr.text.includes(`legId=${legQ(stephCell).legId}`)); ok('screen asks to press 1, drops only that phone if nobody does');
+
+  // THE BUG FROM THE LIVE TEST: one cell's voicemail picks up instantly (busy phone).
+  // That phone is dropped — the caller must keep waiting and everyone else keeps ringing.
+  await hook(`/twilio/voice/leg-done?callId=${grp.row.id}&legId=${legQ(josephCell).legId}`, { CallStatus: 'in-progress' });
+  await hook(`/twilio/voice/screen?callId=${grp.row.id}&userId=1&legId=${legQ(josephCell).legId}`, {}); // voicemail hears the prompt
+  await hook(`/twilio/voice/leg-done?callId=${grp.row.id}&legId=${legQ(josephCell).legId}`, { CallStatus: 'completed' }); // never presses 1
+  w = await hook(`/twilio/voice/wait?callId=${grp.row.id}`, { QueueTime: '8' });
+  assert.ok(w.text.includes('<Play>') && !w.text.includes('<Leave')); ok("a cell's voicemail picking up does NOT end the call — still ringing everyone else");
+  assert.ok(!sent.ended.includes(stephCell && 'CL' + (sent.legs.indexOf(stephCell) + 1))); ok("the other phones weren't stopped");
+  const take = await hook(`/twilio/voice/screen-result?callId=${grp.row.id}&userId=2&legId=${legQ(stephCell).legId}`, { Digits: '1' });
+  assert.ok(take.text.includes(`<Queue>rise-call-${grp.row.id}</Queue>`)); assert.equal((await api('/calls/' + grp.row.id)).data.user_name, 'Stephanie'); ok('pressing 1 on a cell connects + logs who took it');
+  const skip = await hook(`/twilio/voice/screen-result?callId=${grp.row.id}&legId=${legQ(josephCell).legId}`, { Digits: '9' });
+  assert.ok(skip.text.includes('<Hangup')); ok('any other key declines that phone');
+
+  // Every phone ends without anyone taking it → move on right away (don't wait the full 30 s)
+  const allNo = await ringIn({ From: '+15125556670', To: '+12545550100', CallSid: 'CArg1b' });
+  for (const l of allNo.legs) await hook(`/twilio/voice/leg-done?callId=${allNo.row.id}&legId=${legQ(l).legId}`, { CallStatus: 'no-answer' });
+  w = await hook(`/twilio/voice/wait?callId=${allNo.row.id}`, { QueueTime: '6' });
+  assert.ok(w.text.includes('<Leave')); ok('if every phone declines or rings out, the caller goes on to voicemail/AI right away');
+
+  // Calling in from a teammate's own cell: don't ring that (busy) cell
+  const self = await ringIn({ From: '+18325035866', To: '+12545550100', CallSid: 'CArg1c' });
+  assert.ok(!self.legs.some((l) => l.to === '+18325035866') && self.legs.some((l) => l.to === '+12545550111')); ok("the caller's own cell is never rung");
+
   run("UPDATE users SET status = 'away' WHERE id = 2");
-  grp = await hook('/twilio/voice/incoming', { From: '+15125556667', To: '+12545550100', CallSid: 'CArg2' });
-  assert.ok(!grp.text.includes('stephanie') && grp.text.includes('+12545550177')); ok('Away teammate skipped, extra number still rings');
+  grp = await ringIn({ From: '+15125556667', To: '+12545550100', CallSid: 'CArg2' });
+  assert.ok(!grp.legs.some((l) => l.to === 'client:stephanie' || l.to === '+12545550111') && grp.legs.some((l) => l.to === '+12545550177')); ok('Away teammate skipped, extra number still rings');
   run("UPDATE users SET status = 'available' WHERE id = 2");
-  await api('/admin/numbers/1', { ring_group_enabled: false });
-  grp = await hook('/twilio/voice/incoming', { From: '+15125556668', To: '+12545550100', CallSid: 'CArg3' });
-  assert.ok(grp.text.includes('joseph_dittman') && grp.text.includes('stephanie') && !grp.text.includes('+12545550177')); ok('toggle off → back to normal ringing');
+  await api('/admin/numbers/1', { ring_group_enabled: false, ring_group_cells: false });
+  grp = await ringIn({ From: '+15125556668', To: '+12545550100', CallSid: 'CArg3' });
+  assert.deepEqual(grp.legs.map((l) => l.to).sort(), ['client:joseph_dittman', 'client:stephanie']); ok('toggle off → back to normal ringing');
 
   console.log('AI agent — inbound AI line');
   const aiIn = await hook('/twilio/voice/incoming', { From: '+15125551234', To: '+12545550199', CallSid: 'CAai-in' });
@@ -285,8 +349,12 @@ const ok = (name) => { passed++; console.log('  ✓', name); };
   assert.ok(!/user,user|assistant,assistant/.test(roles)); ok('message roles alternate correctly');
   const end2 = f2.find((f) => f.type === 'end');
   assert.equal(JSON.parse(end2.handoffData).reason, 'transfer'); ok('transfer_to_human hands off');
+  const legsBeforeXfer = sent.legs.length;
   const xfer = await hook(`/twilio/voice/ai-done?callId=${start.data.id}`, { SessionStatus: 'ended', HandoffData: end2.handoffData });
-  assert.ok(xfer.text.includes('<Dial') && xfer.text.includes('<Client')); ok('transfer rings the team in the browser');
+  await sleep(80);
+  assert.ok(xfer.text.includes('<Enqueue') && sent.legs.slice(legsBeforeXfer).some((l) => l.to.startsWith('client:'))); ok('transfer rings the team (each phone separately)');
+  const xferNo = await hook(`/twilio/voice/queue-done?callId=${start.data.id}&stage=transfer`, { QueueResult: 'leave' });
+  assert.ok(xferNo.text.includes('<Record') && !xferNo.text.includes('ConversationRelay')); ok('nobody takes the transfer → voicemail (not back to the AI)');
 
   console.log('AI agent — inspection scheduling calls');
   const agentsNow = (await api('/agents')).data;
@@ -361,6 +429,159 @@ const ok = (name) => { passed++; console.log('  ✓', name); };
   const bridge = await hook(`/twilio/voice/bridge?callId=${c2c.data.id}`, {});
   assert.ok(bridge.text.includes('<Number>+15125551234</Number>') && bridge.text.includes('callerId="+12545550100"')); ok('then bridges to the other person from the business line');
 
+  console.log('Forwarding / tracking numbers');
+  run("INSERT INTO phone_numbers (number, friendly_name, twilio_sid, inbound_mode) VALUES ('+12545550150', 'Google Ads line', 'PN3', 'ring_all')");
+  const tracking = require('../src/tracking');
+  tracking.finishDelayMs = 50;
+  let fw = await api('/admin/numbers/3', { inbound_mode: 'forward' });
+  assert.equal(fw.status, 400); assert.ok(fw.data.error.includes('forward to')); ok('forward mode needs a number to forward to');
+  fw = await api('/admin/numbers/3', { inbound_mode: 'forward', forward_to: '(254) 555-0100' });
+  assert.equal(fw.status, 400); assert.ok(fw.data.error.includes('loop')); ok('forwarding to one of our own numbers is refused');
+  fw = await api('/admin/numbers/3', { inbound_mode: 'forward', forward_to: 'my cell' });
+  assert.equal(fw.status, 400); assert.ok(fw.data.error.includes("isn't a valid phone number")); ok('invalid forward number refused');
+  fw = await api('/admin/numbers/3', { inbound_mode: 'forward', forward_to: '254-555-0123', tracking_source: 'Google Ads', forward_whisper: true, forward_screen: false, forward_disclosure: true });
+  assert.equal(fw.status, 200, JSON.stringify(fw.data)); assert.equal(fw.data.forward_to, '+12545550123'); assert.equal(fw.data.tracking_source, 'Google Ads'); ok('number set to forward with a tracking source');
+
+  const fin = await hook('/twilio/voice/incoming', { From: '+13615550142', To: '+12545550150', CallSid: 'CAfwd1' });
+  assert.ok(fin.text.includes('This call may be recorded')); ok('caller hears the recording notice');
+  assert.ok(/<Start><Transcription [^>]*track="both_tracks"[^>]*\/twilio\/voice\/transcription\?callId=\d+/.test(fin.text) || /<Start><Transcription [^>]*\/twilio\/voice\/transcription\?callId=\d+[^>]*track="both_tracks"/.test(fin.text)); ok('live transcription of both sides starts');
+  assert.ok(fin.text.indexOf('may be recorded') < fin.text.indexOf('<Start>')); ok('recording notice is not in the transcript (transcription starts after it)');
+  assert.ok(fin.text.includes('callerId="+13615550142"') && fin.text.includes('+12545550123</Number>')); ok('rings the forward-to phone showing the real caller ID');
+  assert.ok(fin.text.includes('record="record-from-answer-dual"')); ok('forwarded call is recorded');
+  assert.ok(!fin.text.includes('<Client')); ok('team browser phones do not ring');
+  assert.ok(/\/twilio\/voice\/whisper\?callId=\d+&amp;screen=0/.test(fin.text)); ok('whisper plays to the person answering');
+  const fRow = (await api('/calls?source=Google')).data.find((c) => c.call_sid === 'CAfwd1');
+  assert.ok(fRow); assert.equal(fRow.kind, 'forward'); assert.equal(fRow.tracking_source, 'Google Ads'); assert.equal(fRow.forwarded_to, '+12545550123'); ok('call logged as forwarded, with source + forward-to');
+  assert.equal((await api('/calls?our=2545550150')).data.length, 1); ok('calls can be filtered by our number');
+
+  const wh = await hook(`/twilio/voice/whisper?callId=${fRow.id}&screen=0`, {});
+  assert.ok(wh.text.includes('Google Ads call from 361 555-0142') && !wh.text.includes('<Gather') && !wh.text.includes('Hangup')); ok('whisper says the source + caller, then connects');
+  const whs = await hook(`/twilio/voice/whisper?callId=${fRow.id}&screen=1`, {});
+  assert.ok(whs.text.includes('<Gather') && whs.text.includes('Press 1') && whs.text.includes('<Hangup')); ok('press-1 option screens out voicemail');
+
+  const tx = (seq, track, text, ts, final = 'true') => hook(`/twilio/voice/transcription?callId=${fRow.id}`, {
+    CallSid: 'CAfwd1', TranscriptionSid: 'GT1', TranscriptionEvent: 'transcription-content', SequenceId: String(seq), Track: track, Final: final,
+    TranscriptionData: JSON.stringify({ transcript: text, confidence: 0.98 }), Timestamp: ts,
+  });
+  await hook(`/twilio/voice/transcription?callId=${fRow.id}`, { CallSid: 'CAfwd1', TranscriptionEvent: 'transcription-started', SequenceId: '1', Timestamp: '2026-12-05T18:00:00.000Z' });
+  await tx(3, 'inbound_track', 'Hi, I saw your ad. My roof got hit by hail last week.', '2026-12-05T18:00:05.000Z');
+  await tx(2, 'outbound_track', 'Rise Public Adjusting, this is Joseph.', '2026-12-05T18:00:02.000Z');
+  await tx(4, 'outbound_track', 'Sorry to hear that, what', '2026-12-05T18:00:07.000Z', 'false');
+  await tx(5, 'outbound_track', 'Sorry to hear that. What is the address?', '2026-12-05T18:00:08.000Z');
+  let live = (await api('/calls/' + fRow.id)).data;
+  assert.equal(live.transcript.length, 3); ok('final sentences saved, partial results ignored');
+  assert.equal(live.transcript[0].role, 'team'); assert.ok(live.transcript[0].text.startsWith('Rise Public')); assert.equal(live.transcript[1].role, 'caller'); ok('transcript in spoken order with who said what');
+  await hook(`/twilio/voice/dial-done?callId=${fRow.id}&stage=forward`, { DialCallStatus: 'completed', DialCallDuration: '184' });
+  await hook('/twilio/voice/recording', { CallSid: 'CAfwd1', RecordingStatus: 'completed', RecordingSid: 'REfwd1', RecordingUrl: 'https://api.twilio.com/rec/REfwd1' });
+  aiRequests.length = 0;
+  await hook(`/twilio/voice/transcription?callId=${fRow.id}`, { CallSid: 'CAfwd1', TranscriptionEvent: 'transcription-stopped', SequenceId: '6', Timestamp: '2026-12-05T18:03:10.000Z' });
+  await sleep(400);
+  live = (await api('/calls/' + fRow.id)).data;
+  assert.equal(live.status, 'completed'); assert.equal(live.duration, 184); assert.ok(live.has_recording); ok('answered call saved with length + recording');
+  assert.ok(live.summary && live.summary.length > 10); ok('Claude summary saved when the call ends');
+  const sumReq = aiRequests.find((r) => !r.stream);
+  assert.ok(sumReq.messages[0].content.includes('"Google Ads" tracking line') && sumReq.messages[0].content.includes('Our team member: Rise Public Adjusting')); ok('summary knows the source and who said what');
+
+  // Missed: nobody answers the forwarded phone → our voicemail, live transcript stopped
+  await hook('/twilio/voice/incoming', { From: '+13615550143', To: '+12545550150', CallSid: 'CAfwd2' });
+  const fRow2 = (await api('/calls')).data.find((c) => c.call_sid === 'CAfwd2');
+  const fMiss = await hook(`/twilio/voice/dial-done?callId=${fRow2.id}&stage=forward`, { DialCallStatus: 'no-answer' });
+  assert.ok(fMiss.text.includes(`<Stop><Transcription name="rise-call-${fRow2.id}"/></Stop>`) && fMiss.text.includes('<Record')); ok('missed forwarded call → transcript stops, caller gets voicemail');
+  aiRequests.length = 0;
+  await hook(`/twilio/voice/transcription?callId=${fRow2.id}`, { CallSid: 'CAfwd2', TranscriptionEvent: 'transcription-stopped', SequenceId: '2' });
+  await sleep(200);
+  assert.equal((await api('/calls/' + fRow2.id)).data.status, 'missed'); assert.ok(!aiRequests.some((r) => !r.stream)); ok('missed call stays "missed" with no made-up summary');
+
+  // Options: press-1 on, recording notice off
+  await api('/admin/numbers/3', { forward_screen: true, forward_disclosure: false });
+  const fin3 = await hook('/twilio/voice/incoming', { From: '+13615550144', To: '+12545550150', CallSid: 'CAfwd3' });
+  assert.ok(!fin3.text.includes('may be recorded') && /whisper\?callId=\d+&amp;screen=1/.test(fin3.text)); ok('options respected (no notice, press 1 required)');
+  await api('/admin/numbers/3', { forward_whisper: false, forward_screen: false });
+  const fin4 = await hook('/twilio/voice/incoming', { From: '+13615550145', To: '+12545550150', CallSid: 'CAfwd4' });
+  assert.ok(!fin4.text.includes('whisper') && fin4.text.includes('<Number>+12545550123</Number>')); ok('no whisper → straight through');
+
+  console.log('Tracked-only teammates (no email, no login)');
+  let tu = await api('/admin/users', { name: 'Mike Field', cell_phone: '254-555-0133' });
+  assert.equal(tu.status, 200, JSON.stringify(tu.data)); assert.equal(tu.data.email, null); assert.equal(tu.data.can_login, false); ok('teammate added with just a name + cell (no email)');
+  const mikeId = tu.data.id;
+  assert.equal((await api('/admin/users', { name: 'X', password: 'temppass123' })).status, 400); ok('password without email refused');
+  assert.equal((await api('/admin/users', { name: 'X', email: 'x@test.com' })).status, 400); ok('email without password refused');
+  assert.equal((await api('/admin/users', { name: 'X', role: 'admin' })).status, 400); ok('an admin must have a login');
+  assert.equal((await api('/admin/users', { name: 'Y', email: 'steph@test.com', password: 'temppass123' })).status, 400); ok('duplicate email refused');
+  const mikeRow = (await api('/admin/users')).data.find((x) => x.id === mikeId);
+  assert.ok(!('password_hash' in mikeRow)); ok('team list never exposes passwords');
+  const rAll = await ringIn({ From: '+15125554321', To: '+12545550100', CallSid: 'CAtrk1' });
+  assert.ok(rAll.legs.some((l) => l.to === 'client:stephanie') && !rAll.legs.some((l) => l.to === 'client:mike_field')); ok("tracked-only teammate's browser phone never rings");
+  assert.ok(rAll.legs.some((l) => l.to === '+12545550133' && l.url.includes('userId=' + mikeId))); ok('their cell always rings instead (and calls they take are logged under them)');
+  assert.equal((await api('/admin/users', { id: 1, email: '' })).status, 400); ok("admin can't remove their own login");
+  let up = await api('/admin/users', { id: 2, email: '' });
+  assert.equal(up.status, 200); assert.equal(up.data.can_login, false); ok('removing an email takes the login away');
+  assert.equal((await api('/admin/users', { id: 2, email: 'steph@test.com' })).status, 400); ok('giving a login back needs a password');
+  up = await api('/admin/users', { id: 2, email: 'steph@test.com', password: 'temppass123' });
+  assert.equal(up.data.can_login, true); ok('login restored with email + password');
+
+  console.log('Forwarding to a teammate');
+  assert.equal((await api('/admin/numbers/3', { inbound_mode: 'forward', forward_user_id: 1 })).status, 200); // Joseph has a cell
+  run("UPDATE users SET cell_phone = NULL WHERE id = 1");
+  assert.equal((await api('/admin/numbers/3', { forward_user_id: 1 })).status, 400); ok('teammate without a cell refused');
+  run("UPDATE users SET cell_phone = '+18325035866' WHERE id = 1");
+  fw = await api('/admin/numbers/3', { inbound_mode: 'forward', forward_user_id: mikeId, tracking_source: 'Mike - field line' });
+  assert.equal(fw.status, 200, JSON.stringify(fw.data)); assert.equal(fw.data.forward_user_name, 'Mike Field'); assert.equal(fw.data.forward_to, '+12545550133'); ok('tracking number forwards to a teammate');
+  run("UPDATE users SET cell_phone = '+12545550134' WHERE id = ?", mikeId);
+  const toMike = await hook('/twilio/voice/incoming', { From: '+13615550150', To: '+12545550150', CallSid: 'CAmike1' });
+  assert.ok(toMike.text.includes('+12545550134</Number>')); ok("uses the teammate's current cell");
+  const mikeCall = (await api('/calls')).data.find((c) => c.call_sid === 'CAmike1');
+  assert.equal(mikeCall.user_name, 'Mike Field'); assert.equal(mikeCall.tracking_source, 'Mike - field line'); ok('call is logged under that teammate');
+
+  console.log('AI answers when nobody picks up');
+  fw = await api('/admin/numbers/3', { ai_agent_id: null, ai_on_no_answer: true, forward_screen: false, forward_whisper: false });
+  assert.equal(fw.status, 200); assert.equal(fw.data.ai_agent_name, 'Receptionist'); ok('turning on the AI backup with no agent picks the Receptionist');
+  const fAi = await hook('/twilio/voice/incoming', { From: '+13615550151', To: '+12545550150', CallSid: 'CAfai1' });
+  assert.ok(/whisper\?callId=\d+&amp;screen=1/.test(fAi.text)); ok('forwarding + AI backup → press 1 required, so cell voicemail cannot take it');
+  const fAiRow = (await api('/calls')).data.find((c) => c.call_sid === 'CAfai1');
+  // Their cell's voicemail picks up, hears "press 1", is dropped: Twilio reports the dial "completed".
+  const fAiDone = await hook(`/twilio/voice/dial-done?callId=${fAiRow.id}&stage=forward`, { DialCallStatus: 'completed', DialCallDuration: '9' });
+  assert.ok(fAiDone.text.includes('<Stop><Transcription') && fAiDone.text.includes('<ConversationRelay')); ok("voicemail grabbed it but nobody pressed 1 → AI agent answers (not a dead hang-up)");
+  assert.equal((await api('/calls/' + fAiRow.id)).data.kind, 'ai'); ok('call is logged as an AI call');
+  await api('/admin/numbers/3', { ai_on_no_answer: false, forward_whisper: true });
+
+  console.log('Team calls ring cell phones + get transcripts');
+  await api('/admin/numbers/1', { ring_group_enabled: false, ring_group_cells: true, ai_on_no_answer: false });
+  const cellIn = await ringIn({ From: '+15125553000', To: '+12545550100', CallSid: 'CAcell1' });
+  const cellTos = cellIn.legs.map((l) => l.to);
+  assert.ok(cellTos.includes('client:joseph_dittman') && cellTos.includes('+18325035866') && cellTos.includes('+12545550111')); ok('"Ring cell phones too" rings the app AND every cell');
+  const jCell = cellIn.legs.find((l) => l.to === '+18325035866');
+  assert.ok(jCell.url.includes('/twilio/voice/screen') && jCell.url.includes('userId=1')); ok("cells press 1, so a cell's voicemail can't grab the call");
+  assert.ok(/<Start><Transcription[^>]*callId=\d+&amp;ours=outbound/.test(cellIn.text) && cellIn.text.indexOf('<Start>') < cellIn.text.indexOf('<Enqueue')); ok('team calls are transcribed live');
+  const cellRow = cellIn.row;
+  await hook(`/twilio/voice/screen-result?callId=${cellRow.id}&userId=1&legId=${legQ(jCell).legId}`, { Digits: '1' });
+  const ctx2 = (seq, track, text, ts) => hook(`/twilio/voice/transcription?callId=${cellRow.id}&ours=outbound`, { CallSid: 'CAcell1', TranscriptionEvent: 'transcription-content', SequenceId: String(seq), Track: track, Final: 'true', TranscriptionData: JSON.stringify({ transcript: text }), Timestamp: ts });
+  await ctx2(2, 'outbound_track', 'This is Joseph.', '2026-12-05T19:00:01.000Z');
+  await ctx2(3, 'inbound_track', 'Hey Joseph, it is Luis about the Garland file.', '2026-12-05T19:00:03.000Z');
+  await hook(`/twilio/voice/queue-done?callId=${cellRow.id}&stage=inbound`, { QueueResult: 'bridged' });
+  aiRequests.length = 0;
+  await hook(`/twilio/voice/transcription?callId=${cellRow.id}&ours=outbound`, { CallSid: 'CAcell1', TranscriptionEvent: 'transcription-stopped' });
+  await sleep(300);
+  const cellDone = (await api('/calls/' + cellRow.id)).data;
+  assert.equal(cellDone.user_name, 'Joseph Dittman'); assert.equal(cellDone.transcript[0].role, 'team'); assert.equal(cellDone.transcript[1].role, 'caller'); ok('answered on a cell → logged under them with transcript');
+  assert.ok(cellDone.summary); ok('team call gets a Claude summary too');
+  const cell2 = (await ringIn({ From: '+15125553001', To: '+12545550100', CallSid: 'CAcell2' })).row;
+  const cellMiss = await hook(`/twilio/voice/queue-done?callId=${cell2.id}&stage=inbound`, { QueueResult: 'leave' });
+  assert.ok(cellMiss.text.includes(`<Stop><Transcription name="rise-call-${cell2.id}"/>`) && cellMiss.text.includes('<Record')); ok('nobody answers → transcript stops, voicemail');
+  await api('/admin/numbers/1', { ring_group_cells: false });
+  const appOnly = await ringIn({ From: '+15125553002', To: '+12545550100', CallSid: 'CAcell3' });
+  assert.ok(!appOnly.legs.some((l) => ['+18325035866', '+12545550111'].includes(l.to)) && appOnly.legs.some((l) => l.to === 'client:joseph_dittman')); ok('switch it off → app only (no-login teammates still ring on their cell)');
+  await api('/admin/numbers/1', { ring_group_cells: true });
+
+  const outT = await hook('/twilio/voice/client', { From: `client:${me.data.user.identity}`, To: '+15125551234', CallSid: 'CAoutT', CallerId: '+12545550100' });
+  assert.ok(/<Start><Transcription[^>]*ours=inbound/.test(outT.text)); ok('outbound browser calls are transcribed');
+  const outRow = (await api('/calls')).data.find((c) => c.call_sid === 'CAoutT');
+  await hook(`/twilio/voice/transcription?callId=${outRow.id}&ours=inbound`, { CallSid: 'CAoutT', TranscriptionEvent: 'transcription-content', SequenceId: '2', Track: 'inbound_track', Final: 'true', TranscriptionData: JSON.stringify({ transcript: 'Hi Maria, this is Joseph.' }), Timestamp: '2026-12-05T19:10:00.000Z' });
+  assert.equal((await api('/calls/' + outRow.id)).data.transcript[0].role, 'team'); ok('on outbound calls our side is labeled correctly');
+  const c2cT = await api('/click-to-call', { to: '5125551234' });
+  const bridgeT = await hook(`/twilio/voice/bridge?callId=${c2cT.data.id}`, {});
+  assert.ok(/<Start><Transcription[^>]*ours=inbound/.test(bridgeT.text) && bridgeT.text.indexOf('Connecting you') < bridgeT.text.indexOf('<Start>')); ok('"Ring my cell" calls are transcribed (not the connecting message)');
+
   console.log('Claude connector (MCP)');
   const settings = (await api('/admin/settings')).data;
   const token = settings.mcp_url.split('/mcp/')[1];
@@ -390,6 +611,25 @@ const ok = (name) => { passed++; console.log('  ✓', name); };
   assert.equal(JSON.parse(r.content[0].text).do_not_call, false); ok('Claude can take a number off the do-not-call list');
   r = await callTool('send_text', { to: '5125551234', body: 'x', from: '+19998887777' });
   assert.ok(r.isError); ok('tool errors come back cleanly');
+  r = await callTool('list_calls', { kind: 'forward', source: 'google' });
+  const fwdCalls = JSON.parse(r.content[0].text);
+  assert.ok(fwdCalls.length >= 1 && fwdCalls.every((c) => c.tracking_source === 'Google Ads' && c.forwarded_to === '+12545550123')); ok('Claude lists tracked calls by source');
+  r = await callTool('set_call_forwarding', { number: '(254) 555-0100', forward_to: '254-555-0124', tracking_source: 'Website' });
+  assert.ok(!r.isError, JSON.stringify(r)); assert.equal(JSON.parse(r.content[0].text).inbound_mode, 'forward'); ok('Claude turns a number into a tracking line');
+  r = await callTool('set_call_forwarding', { number: '(254) 555-0100', enabled: false });
+  assert.equal(JSON.parse(r.content[0].text).inbound_mode, 'ring_all'); ok('Claude switches it back to ringing the team');
+  r = await callTool('set_call_forwarding', { number: '(254) 555-0150', teammate: 'Mike' });
+  assert.equal(JSON.parse(r.content[0].text).teammate, 'Mike Field'); ok('Claude forwards a tracking number to a teammate');
+  r = await callTool('list_calls', { user: 'Mike Field' });
+  assert.ok(JSON.parse(r.content[0].text).some((c) => c.other === '+13615550150')); ok("Claude lists one teammate's calls");
+  r = await callTool('set_ai_backup', { number: '(254) 555-0100', agent: 'Receptionist' });
+  assert.equal(JSON.parse(r.content[0].text).ai_backup, 'Receptionist'); ok('Claude turns on "AI answers if nobody picks up"');
+  r = await callTool('set_ring_cells', { number: '(254) 555-0100', enabled: false });
+  assert.equal(JSON.parse(r.content[0].text).ring_cells, false); ok('Claude switches cell ringing on/off');
+  await callTool('set_ring_cells', { number: '(254) 555-0100' });
+  r = await callTool('list_team_and_numbers', {});
+  const team = JSON.parse(r.content[0].text);
+  assert.equal(team.users.find((x) => x.name === 'Mike Field').has_login, false); assert.ok(!JSON.stringify(team).includes('scrypt')); ok('team list shows who has a login, no password hashes');
 
   console.log('Dashboard');
   const html = await (await fetch(base + '/')).text();

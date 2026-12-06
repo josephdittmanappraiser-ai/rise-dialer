@@ -11,9 +11,11 @@ tw.ensureVoiceSetup = async () => {}; tw.syncNumbers = async () => [];
 const { run } = require('../src/db');
 run("INSERT INTO phone_numbers (number, friendly_name, inbound_mode, ai_on_no_answer) VALUES ('+12545550100', 'Main line', 'ring_all', 1)");
 run("INSERT INTO phone_numbers (number, friendly_name, inbound_mode) VALUES ('+17375550142', 'Appraisals', 'ai')");
+run("INSERT INTO phone_numbers (number, friendly_name, inbound_mode, forward_to, tracking_source) VALUES ('+12545550150', 'Google Ads line', 'forward', '+18325035866', 'Google Ads')");
 require('../src/server');
 const auth = require('../src/auth');
 auth.createUser({ name: 'Stephanie', email: 'steph@demo.com', password: 'password123', cell_phone: '+12545550111' });
+auth.createUser({ name: 'Mike Field', cell_phone: '+12545550133' }); // tracked only, no login
 run("UPDATE phone_numbers SET ai_agent_id = 1 WHERE id = 1");
 const c = (n, name, co, notes) => run('INSERT INTO contacts (phone, name, company, notes) VALUES (?, ?, ?, ?)', n, name, co, notes);
 c('+15125551234', 'Maria Lopez', 'Homeowner — Round Rock', 'Hail claim, State Farm. Invoice 1042 outstanding.');
@@ -41,4 +43,13 @@ k('CA2', 'inbound', 'human', '+12145550188', 'completed', 312, '-3 hours', { use
 k('CA3', 'inbound', 'human', '+19725550177', 'voicemail', 22, '-5 hours', { vm: 1, summary: 'Voicemail: Hi this is Dana, I had hail damage last week and my neighbor said you could help. Please call me back.' });
 k('CA4', 'inbound', 'ai', '+18175550123', 'completed', 61, '-1 day', { agent: 1, outcome: 'Message taken', summary: 'Luis from Legacy Roofing asked for an update on the Garland appraisal file and wants a call back today.\nFollow-up: Call Luis about Garland.' });
 k('CA5', 'outbound', 'human', '+15125551234', 'no-answer', 0, '-2 days', { user: 2 });
+run(`INSERT INTO calls (call_sid, direction, kind, from_number, to_number, our_number, other_number, status, duration, summary, outcome, transcript, tracking_source, forwarded_to, recording_url, started_at)
+  VALUES ('CA6', 'inbound', 'forward', '+13615550142', '+12545550150', '+12545550150', '+13615550142', 'completed', 184, ?, 'New hail claim lead', ?, 'Google Ads', '+18325035866', 'https://api.twilio.com/rec/RE6', datetime('now', '-25 minutes'))`,
+  'Homeowner in Corpus Christi found us through a Google ad. Hail hit her roof last week; Allstate inspected and denied most of it. Joseph agreed to review the estimate.\nFollow-up: Get her Allstate estimate and claim number.',
+  JSON.stringify([
+    { role: 'team', text: 'Rise Public Adjusting, this is Joseph.' },
+    { role: 'caller', text: 'Hi, I saw your ad. My roof got hit by hail last week and Allstate only paid for a few shingles.' },
+    { role: 'team', text: "Sorry to hear that. Do you have their estimate? I can look it over and tell you if it's worth disputing." },
+    { role: 'caller', text: 'Yes, I can email it to you today.' },
+  ]));
 console.log('demo ready');
