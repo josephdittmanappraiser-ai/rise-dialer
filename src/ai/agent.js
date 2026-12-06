@@ -117,7 +117,7 @@ ${call.ai_context ? `\n# About this specific call\n${call.ai_context}` : ''}`;
 const SUMMARY_PROMPT = `You summarize business phone calls for the owner. Read the transcript and reply with ONLY a JSON object:
 {"summary": "2-3 plain sentences: who it was, what was discussed, what was agreed", "outcome": "a 2-6 word result label", "follow_up": "the next action the team must take, or empty string"}`;
 
-const SPEAKER = { agent: 'AI agent', team: 'Our side (person who answered)', caller: 'Other person' };
+const SPEAKER = { agent: 'AI agent', team: 'Our team member', caller: 'Other person' };
 
 async function summarizeCall(transcript, call) {
   const client = anthropic();

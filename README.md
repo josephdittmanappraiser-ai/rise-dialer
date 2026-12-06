@@ -5,6 +5,8 @@ Your own JustCall-style phone system, built on Twilio, with Claude running the A
 **What it does**
 - **Logins for each person.** Everyone on the team gets their own login, browser phone and caller ID. No more sharing one seat.
 - **Tracked-only teammates.** Add someone with just a name and cell, with no email. They get no login and can't see anything. Their calls (forwarding numbers, ring groups) are logged under their name so you can watch what they do. Give them an email + password later if they ever need to log in.
+- **Calls ring cell phones, not just the app.** Every number has **Ring cell phones too** (on by default): when it rings the team, everyone with a cell saved also gets a call on their cell. They hear "Business call from … press 1 to take it," so a cell's voicemail can't grab the call. Teammates with no login always ring on their cell.
+- **Every call a person takes is transcribed.** Team calls answered in the app or on a cell, browser-phone calls, "Ring my cell" calls and forwarded calls all get a live two-sided transcript, a Claude summary and a recording, logged under whoever took the call.
 - **Browser softphone.** Call and answer from the dashboard, with mute, keypad, recording and a call log. There's also a **Ring my cell** button: it calls your cell first, then connects you to the other person, and the business number shows as the caller ID.
 - **Shared text inbox.** Two-way SMS/MMS by conversation, with live updates, unread counts, delivery status and contacts.
 - **AI voice agents.** Claude does the thinking and an ElevenLabs voice does the talking, through Twilio ConversationRelay. They can:
@@ -73,7 +75,7 @@ Create a key at console.anthropic.com (API Keys) and add a few dollars of credit
 
 | Number setting | What happens |
 |---|---|
-| Ring everyone available | Rings every teammate set to *Available* (in the browser, plus their cell if "ring my cell" is on) for 25 seconds. Then it goes to the AI backup or voicemail. |
+| Ring everyone available | Rings every teammate set to *Available* in the browser and, with **Ring cell phones too** on, on their cells, for 30 seconds. Then it goes to the AI backup or voicemail. |
 | Ring one person | Same, but only rings the assigned person. |
 | AI agent answers | The AI picks up every call. It can transfer to the team or to a set number. |
 | Forward to another phone | Rings an outside phone for 30 seconds, showing the real caller's number. The call is recorded, transcribed (both sides, live), summarized and logged with its tracking source. If nobody answers, it goes to the AI backup or voicemail. |
@@ -86,14 +88,15 @@ Click your status in the bottom-left corner to switch between Available and Away
 - Phone number: about $1.15/month (local) or $2.15/month (toll-free)
 - Human calls: about $0.014/min outbound and $0.0085/min inbound, plus about $0.004/min for the browser leg. Recording is $0.0025/min.
 - AI calls: ConversationRelay is $0.07/min, which includes speech-to-text and the ElevenLabs voice. Add the phone minute and roughly $0.005–0.01/min for Claude Haiku, for about **$0.09–0.10 per AI minute** all in.
-- Forwarded (tracking) calls: the inbound minute plus the outbound minute to the forward-to phone (about $0.0225/min together), plus recording, plus Twilio's live transcription (check Twilio's current Voice pricing page; it's billed per minute for each side of the call)
+- Calls that ring cells or forward: each cell leg that rings is an outbound minute (about $0.014/min); only the one that answers runs long
+- Live transcription now runs on every call a person takes. Check Twilio's current Voice pricing page for the real-time transcription rate; it's billed per minute
 - Texts: about $0.0083 per segment plus carrier fees
 - Railway: about $5–20/month
 
 ## Local testing
 ```
 npm install
-npm test        # 133 end-to-end checks with a fake Twilio + fake Claude
+npm test        # 144 end-to-end checks with a fake Twilio + fake Claude
 npm run demo    # dashboard with sample data at http://localhost:3333 (joseph@demo.com / password123)
 ```
 

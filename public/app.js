@@ -373,7 +373,7 @@
       <div class="section-title">Notes</div>
       <textarea id="cdNotes" placeholder="Add notes…">${esc(c.notes || '')}</textarea>
       <button class="btn sm" id="cdSaveNotes" style="margin-top:6px">Save notes</button>
-      ${c.transcript && c.transcript.length ? `<div class="section-title">Transcript</div><div class="transcript">${c.transcript.map((t) => `<div class="t ${esc(t.role)}"><span class="who">${t.role === 'agent' ? 'AI agent' : t.role === 'team' ? 'Answered' : c.kind === 'forward' ? 'Caller' : 'Them'}</span>${esc(t.text)}</div>`).join('')}</div>` : ''}
+      ${c.transcript && c.transcript.length ? `<div class="section-title">Transcript</div><div class="transcript">${c.transcript.map((t) => `<div class="t ${esc(t.role)}"><span class="who">${t.role === 'agent' ? 'AI agent' : t.role === 'team' ? esc(c.user_name || (c.direction === 'inbound' ? 'Answered' : 'Our side')) : c.direction === 'inbound' ? 'Caller' : 'Them'}</span>${esc(t.text)}</div>`).join('')}</div>` : ''}
     </div>`);
     $('#cdClose', d).onclick = closeOverlay;
     $('#cdCall', d).onclick = () => { closeOverlay(); S.fromNumber = c.our_number || S.fromNumber; dialNumber(c.other_number); };
@@ -561,10 +561,10 @@
 
       <div class="section-title">Phone numbers</div>
       <div class="card">
-        <table class="list"><thead><tr><th>Number</th><th>When someone calls</th><th>AI backup</th><th></th></tr></thead><tbody>
+        <table class="list"><thead><tr><th>Number</th><th>When someone calls</th><th>Cells · AI backup</th><th></th></tr></thead><tbody>
         ${numbers.map((n) => `<tr><td><strong>${esc(fmtPhone(n.number))}</strong><div class="meta">${esc(n.friendly_name || '')}</div></td>
           <td>${n.inbound_mode === 'forward' ? fwdLabel(n) : n.inbound_mode !== 'ai' && n.ring_group_enabled ? ringGroupLabel(n, users) : esc(modeLabel[n.inbound_mode]) + (n.inbound_mode === 'user' ? ': ' + esc(n.assigned_user_name || '—') : '') + (n.inbound_mode === 'ai' ? ': ' + esc(n.ai_agent_name || 'first active agent') : '')}</td>
-          <td class="small">${n.ai_on_no_answer && n.ai_agent_name ? '🤖 ' + esc(n.ai_agent_name) + ' if nobody answers' : '<span class="muted">Voicemail if nobody answers</span>'}</td>
+          <td class="small">${n.inbound_mode !== 'ai' && n.inbound_mode !== 'forward' ? (n.ring_group_cells ? '📱 Cells ring too<br>' : '<span class="muted">App only (cells off)</span><br>') : ''}${n.ai_on_no_answer && n.ai_agent_name ? '🤖 ' + esc(n.ai_agent_name) + ' if nobody answers' : '<span class="muted">Voicemail if nobody answers</span>'}</td>
           <td style="text-align:right"><button class="btn sm" data-num="${n.id}">Edit</button></td></tr>`).join('') || '<tr><td colspan="4" class="muted" style="padding:20px;text-align:center">No numbers yet — buy one or sync from Twilio.</td></tr>'}
         </tbody></table>
         <div class="card-pad row" style="border-top:1px solid var(--line);justify-content:flex-start"><button class="btn" id="syncNums" style="flex:0;white-space:nowrap">↻ Sync from Twilio</button><button class="btn primary" id="buyNum" style="flex:0;white-space:nowrap">+ Buy a number</button></div>
@@ -608,7 +608,7 @@
     const ids = parseList(n.ring_group_user_ids);
     const names = users.filter((u) => ids.includes(u.id)).map((u) => u.name);
     const extra = parseList(n.ring_group_extra).map(fmtPhone);
-    return `<strong>Ring group</strong> (first to answer gets it): ${esc([...names, ...extra].join(', ') || '—')}${n.ring_group_cells ? ' <span class="meta">+ their cells</span>' : ''}`;
+    return `<strong>Ring group</strong> (first to answer gets it): ${esc([...names, ...extra].join(', ') || '—')}`;
   }
 
   function numberModal(n, users, agents) {
@@ -645,11 +645,15 @@
           <div id="rgFields" class="${n.ring_group_enabled ? '' : 'hidden'}">
             <label>Who rings</label>
             ${users.filter((u) => u.active).map((u) => `<label class="check" style="margin:4px 0"><input type="checkbox" name="rg_user" value="${u.id}" ${groupIds.includes(u.id) ? 'checked' : ''}> ${esc(u.name)}${u.cell_phone ? ` <span class="meta">${esc(fmtPhone(u.cell_phone))}</span>` : ' <span class="meta">(no cell saved)</span>'}${u.can_login ? '' : ' <span class="meta">· no login, rings their cell only</span>'}</label>`).join('')}
-            <label class="check" style="margin-top:10px"><input type="checkbox" name="ring_group_cells" ${n.ring_group_cells ? 'checked' : ''}> Also ring their cell phones</label>
             <label>Extra numbers to ring (optional, one per line)</label>
             <textarea name="ring_group_extra" style="min-height:60px" placeholder="(254) 555-0123">${esc(groupExtra)}</textarea>
             <p class="meta" style="margin:6px 0 0">Cell phones hear “Business call — press 1 to take it,” so a cell’s own voicemail can’t grab the call. Teammates set to Away are skipped. Up to 10 phones ring at once for 30 seconds.</p>
           </div>
+        </div>
+
+        <div id="cellsBox">
+          <label class="check"><input type="checkbox" name="ring_group_cells" ${n.ring_group_cells ? 'checked' : ''}> <span><strong>Ring cell phones too</strong> — everyone who rings also gets a call on their cell (they press 1 to take it). Calls are recorded and transcribed either way.</span></label>
+          <p class="meta" style="margin:2px 0 0">Only teammates with a cell saved (Admin → Team). Teammates with no login always ring on their cell.</p>
         </div>
 
         <div id="oneUser">
@@ -672,6 +676,7 @@
       const who = Boolean(form.forward_user_id.value);
       $('#fwdNum', m).classList.toggle('hidden', who); $('#fwdWhoNote', m).classList.toggle('hidden', !who);
       $('#rgBox', m).classList.toggle('hidden', ai || fwd);
+      $('#cellsBox', m).classList.toggle('hidden', ai || fwd);
       $('#rgFields', m).classList.toggle('hidden', !$('#rgToggle', m).checked);
       $('#oneUser', m).classList.toggle('hidden', ai || fwd || $('#rgToggle', m).checked || form.inbound_mode.value !== 'user');
     };

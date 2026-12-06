@@ -187,6 +187,13 @@ if (emailCol && emailCol.notnull) {
 // A tracking number can forward to a teammate's cell, so its calls are logged under them.
 addColumn('phone_numbers', 'forward_user_id', 'INTEGER REFERENCES users(id) ON DELETE SET NULL');
 
+// Team calls ring people's cell phones, not just the app. Turned on once for every
+// existing number (each number can still switch it off); new numbers start with it on.
+if (!db.prepare("SELECT 1 FROM settings WHERE key = 'ring_cells_default_v1'").get()) {
+  db.exec('UPDATE phone_numbers SET ring_group_cells = 1');
+  db.prepare("INSERT INTO settings (key, value) VALUES ('ring_cells_default_v1', '1')").run();
+}
+
 // ---- tiny helpers -------------------------------------------------------
 const stmtCache = new Map();
 function prep(sql) {

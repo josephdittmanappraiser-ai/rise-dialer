@@ -178,6 +178,7 @@ function buildServer() {
       .map(({ password_hash, ...u }) => ({ ...u, has_login: Boolean(u.email && password_hash) })),
     numbers: svc.listNumbers().map((n) => ({ number: n.number, name: n.friendly_name, inbound_mode: n.inbound_mode, assigned_to: n.assigned_user_name, ai_agent: n.ai_agent_name, ring_group: n.ring_group_enabled ? { user_ids: JSON.parse(n.ring_group_user_ids || '[]'), ring_cells: !!n.ring_group_cells, extra_numbers: JSON.parse(n.ring_group_extra || '[]') } : null,
       ai_backup: n.ai_on_no_answer && n.ai_agent_name ? n.ai_agent_name : null,
+      ring_cells: n.inbound_mode === 'ai' || n.inbound_mode === 'forward' ? null : !!n.ring_group_cells,
       forwarding: n.inbound_mode === 'forward' ? { forward_to: n.forward_to, teammate: n.forward_user_name || null, tracking_source: n.tracking_source, whisper: !!n.forward_whisper, press_1_to_accept: !!n.forward_screen, recording_notice: !!n.forward_disclosure } : null })),
   })));
 
@@ -200,6 +201,17 @@ function buildServer() {
     if (on && !agentId) throw new Error('Create an AI agent first.');
     const u = svc.updateNumber(n.id, { ai_agent_id: agentId, ai_on_no_answer: on });
     return { number: u.number, ai_backup: u.ai_on_no_answer ? u.ai_agent_name : null };
+  }));
+
+  server.registerTool('set_ring_cells', {
+    title: 'Ring teammates\' cell phones on a number',
+    description: 'Turn on or off "Ring cell phones too" for one of our numbers: when it rings the team, everyone with a cell saved also gets a call on their cell (press 1 to take it). Calls are recorded and transcribed either way.',
+    inputSchema: { number: z.string(), enabled: z.boolean().optional().describe('Default true') },
+  }, safe(({ number, enabled }) => {
+    const n = svc.numberRow(number);
+    if (!n) throw new Error(`${number} is not one of your phone numbers.`);
+    const u = svc.updateNumber(n.id, { ring_group_cells: enabled !== false });
+    return { number: u.number, ring_cells: !!u.ring_group_cells };
   }));
 
   server.registerTool('set_call_forwarding', {
