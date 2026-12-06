@@ -284,6 +284,7 @@ router.post('/voice/screen-result', (req, res) => {
   const row = svc.getCall(Number(req.query.callId));
   if (req.body.Digits === '1' && row && req.query.legId) {
     // Team call: the first to press 1 gets the caller; everyone else stops ringing.
+    console.log(`[ring] call ${row.id} leg ${req.query.legId} pressed 1`);
     if (!ringing.takeCall(row.id, req.query.legId)) {
       twiml.say({ voice: 'Polly.Joanna-Neural' }, 'Someone else already took this call.');
       twiml.hangup();
@@ -320,7 +321,7 @@ router.post('/voice/accept', (req, res) => {
 router.post('/voice/leg-done', (req, res) => {
   const legId = req.query.legId;
   const leg = legId && ringing.getLeg(legId);
-  if (leg && leg.status !== 'canceled') ringing.setLegStatus(legId, req.body.CallStatus);
+  if (leg && leg.status !== 'canceled') ringing.setLegStatus(legId, req.body.CallStatus, req.body.CallDuration);
   res.sendStatus(204);
 });
 

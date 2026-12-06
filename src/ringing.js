@@ -53,6 +53,7 @@ async function ringTeam(row, targets) {
         statusCallback: tw.url(`/twilio/voice/leg-done?${q}`),
       });
       run('UPDATE call_legs SET sid = ?, status = ? WHERE id = ?', call.sid, call.status || 'queued', legId);
+      console.log(`[ring] call ${row.id} → ${p.target} (${p.kind}) leg ${legId} placed`);
     } catch (e) {
       console.warn('[ring] could not ring', p.target, e.message);
       run("UPDATE call_legs SET status = 'failed' WHERE id = ?", legId);
@@ -79,8 +80,16 @@ async function stopOtherLegs(callId, keepLegId) {
   await Promise.allSettled(legs.map((l) => tw.endCall(l.sid)));
 }
 
-function setLegStatus(legId, status) {
-  if (legId && status) run('UPDATE call_legs SET status = ? WHERE id = ?', status, Number(legId));
+function setLegStatus(legId, status, duration) {
+  if (!legId || !status) return;
+  run('UPDATE call_legs SET status = ? WHERE id = ?', status, Number(legId));
+  const l = getLeg(legId);
+  if (l) {
+    // How long after dialing: a cell "answered" within ~2 s was sent straight to voicemail
+    // (busy, Silence Unknown Callers, Do Not Disturb), not picked up by a person.
+    const secs = Math.round((Date.now() - Date.parse(String(l.created_at).replace(' ', 'T') + 'Z')) / 1000);
+    console.log(`[ring] call ${l.call_id} → ${l.target} (${l.kind}) ${status} after ${secs}s${duration ? `, lasted ${duration}s` : ''}`);
+  }
 }
 
 // Every phone has finished ringing without anyone taking the call.
