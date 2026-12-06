@@ -7,9 +7,10 @@ const config = require('./config');
 
 // ---- numbers ------------------------------------------------------------
 function listNumbers() {
-  return all(`SELECT p.*, u.name AS assigned_user_name, a.name AS ai_agent_name
+  return all(`SELECT p.*, u.name AS assigned_user_name, a.name AS ai_agent_name, fu.name AS forward_user_name
               FROM phone_numbers p
               LEFT JOIN users u ON u.id = p.assigned_user_id
+              LEFT JOIN users fu ON fu.id = p.forward_user_id
               LEFT JOIN ai_agents a ON a.id = p.ai_agent_id
               ORDER BY p.id`);
 }
@@ -23,7 +24,7 @@ function updateNumber(id, body = {}) {
   if (!current) throw new Error('Phone number not found.');
   const { friendly_name, inbound_mode, assigned_user_id, ai_agent_id, ai_on_no_answer,
     ring_group_enabled, ring_group_user_ids, ring_group_cells, ring_group_extra,
-    forward_to, tracking_source, forward_whisper, forward_screen, forward_disclosure } = body;
+    forward_to, forward_user_id, tracking_source, forward_whisper, forward_screen, forward_disclosure } = body;
   if (inbound_mode && !MODES.includes(inbound_mode)) throw new Error('Bad inbound mode');
   let extra;
   if (ring_group_extra !== undefined) {
@@ -37,11 +38,30 @@ function updateNumber(id, body = {}) {
   const userIds = ring_group_user_ids === undefined ? undefined : (Array.isArray(ring_group_user_ids) ? ring_group_user_ids : []).map(Number).filter(Boolean);
   if (ring_group_enabled && userIds && !userIds.length && (!extra || !extra.length)) throw new Error('Pick at least one teammate or extra number for the ring group.');
 
+  // Forward to a teammate: their cell is used and calls are logged under their name.
+  let fwdUserId;
   let fwd;
-  if (forward_to !== undefined) {
+  if (forward_user_id !== undefined) {
+    fwdUserId = forward_user_id ? Number(forward_user_id) : null;
+    if (fwdUserId) {
+      const u = get('SELECT * FROM users WHERE id = ? AND active = 1', fwdUserId);
+      if (!u) throw new Error('That teammate was not found.');
+      if (!u.cell_phone) throw new Error(`${u.name} has no cell phone saved. Add it under Admin → Team first.`);
+      fwd = e164(u.cell_phone);
+    }
+  }
+  if (fwd === undefined && forward_to !== undefined) {
     fwd = String(forward_to || '').trim() ? e164(forward_to) : null;
     if (fwd !== null && !/^\+\d{10,15}$/.test(fwd)) throw new Error(`"${forward_to}" isn't a valid phone number to forward to.`);
     if (fwd && get('SELECT id FROM phone_numbers WHERE number = ?', fwd)) throw new Error('Forward to an outside phone (like a cell), not one of your own Rise Dialer numbers — that would loop.');
+  }
+  // AI backup turned on without picking an agent: use the Receptionist (or the first active agent).
+  let aiAgentId = ai_agent_id;
+  const finalAgent = ai_agent_id === undefined ? current.ai_agent_id : (ai_agent_id || null);
+  if (ai_on_no_answer && !finalAgent) {
+    const a = findAgent('Receptionist') || findAgent();
+    if (!a) throw new Error('Create an AI agent first (AI Agents tab), then turn on the AI backup.');
+    aiAgentId = a.id;
   }
   const mode = inbound_mode || current.inbound_mode;
   const finalFwd = fwd === undefined ? current.forward_to : fwd;
@@ -50,20 +70,21 @@ function updateNumber(id, body = {}) {
   update('phone_numbers', current.id, {
     friendly_name, inbound_mode,
     assigned_user_id: assigned_user_id === undefined ? undefined : (assigned_user_id || null),
-    ai_agent_id: ai_agent_id === undefined ? undefined : (ai_agent_id || null),
+    ai_agent_id: aiAgentId === undefined ? undefined : (aiAgentId || null),
     ai_on_no_answer: bit(ai_on_no_answer),
     ring_group_enabled: bit(ring_group_enabled),
     ring_group_user_ids: userIds === undefined ? undefined : JSON.stringify(userIds),
     ring_group_cells: bit(ring_group_cells),
     ring_group_extra: extra === undefined ? undefined : JSON.stringify(extra),
     forward_to: fwd,
+    forward_user_id: fwdUserId,
     tracking_source: tracking_source === undefined ? undefined : (String(tracking_source || '').trim() || null),
     forward_whisper: bit(forward_whisper),
     forward_screen: bit(forward_screen),
     forward_disclosure: bit(forward_disclosure),
   }, ['friendly_name', 'inbound_mode', 'assigned_user_id', 'ai_agent_id', 'ai_on_no_answer',
     'ring_group_enabled', 'ring_group_user_ids', 'ring_group_cells', 'ring_group_extra',
-    'forward_to', 'tracking_source', 'forward_whisper', 'forward_screen', 'forward_disclosure']);
+    'forward_to', 'forward_user_id', 'tracking_source', 'forward_whisper', 'forward_screen', 'forward_disclosure']);
   return listNumbers().find((n) => n.id === current.id);
 }
 

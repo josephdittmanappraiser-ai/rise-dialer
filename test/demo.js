@@ -15,6 +15,7 @@ run("INSERT INTO phone_numbers (number, friendly_name, inbound_mode, forward_to,
 require('../src/server');
 const auth = require('../src/auth');
 auth.createUser({ name: 'Stephanie', email: 'steph@demo.com', password: 'password123', cell_phone: '+12545550111' });
+auth.createUser({ name: 'Mike Field', cell_phone: '+12545550133' }); // tracked only, no login
 run("UPDATE phone_numbers SET ai_agent_id = 1 WHERE id = 1");
 const c = (n, name, co, notes) => run('INSERT INTO contacts (phone, name, company, notes) VALUES (?, ?, ?, ?)', n, name, co, notes);
 c('+15125551234', 'Maria Lopez', 'Homeowner — Round Rock', 'Hail claim, State Farm. Invoice 1042 outstanding.');

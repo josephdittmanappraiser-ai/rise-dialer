@@ -24,7 +24,7 @@ function buildServer() {
     instructions: 'Business phone system for calls and texts. Phone numbers can be given in any US format. ' +
       'Use list_text_threads / get_text_thread to read texts, send_text to reply, list_calls / get_call for call logs, AI summaries and transcripts, ' +
       'start_ai_call to have an AI agent phone someone with specific instructions, click_to_call to ring a teammate\'s cell and connect them, ' +
-      'and set_call_forwarding to make a number a tracking line that forwards to a cell while recording and transcribing every call.',
+      'set_ai_backup so an AI agent answers when nobody picks up, and set_call_forwarding to make a number a tracking line that forwards to a cell while recording and transcribing every call.',
   });
 
   server.registerTool('send_text', {
@@ -74,11 +74,12 @@ function buildServer() {
       phone: z.string().optional().describe('The other person\'s number'),
       our_number: z.string().optional().describe('Which of our numbers the call was on'),
       source: z.string().optional().describe('Tracking source label (partial match)'),
+      user: z.string().optional().describe('Only calls handled by this teammate (name or email)'),
       since: z.string().optional().describe('ISO date/time, e.g. 2026-11-01'),
       limit: z.number().int().min(1).max(200).optional(),
     },
     annotations: { readOnlyHint: true },
-  }, safe(({ direction, kind, phone, our_number, source, since, limit }) => svc.listCalls({ direction, kind, number: phone, ourNumber: our_number, source, since, limit: limit || 30 })
+  }, safe(({ direction, kind, phone, our_number, source, user, since, limit }) => svc.listCalls({ direction, kind, number: phone, ourNumber: our_number, source, since, limit: limit || 30, userId: user ? (svc.findUser(user) || { id: -1 }).id : undefined })
     .map((c) => ({ id: c.id, at: c.started_at, direction: c.direction, kind: c.kind, other: c.other_number, contact: c.contact_name, our_number: c.our_number, tracking_source: c.tracking_source, forwarded_to: c.forwarded_to, user: c.user_name, ai_agent: c.ai_agent_name, status: c.status, duration_sec: c.duration, voicemail: !!c.voicemail, has_recording: c.has_recording, outcome: c.outcome, result: c.result, summary: c.summary, notes: c.notes }))));
 
   server.registerTool('get_call', {
@@ -173,10 +174,33 @@ function buildServer() {
     inputSchema: {},
     annotations: { readOnlyHint: true },
   }, safe(() => ({
-    users: all('SELECT id, name, email, role, status, cell_phone FROM users WHERE active = 1 ORDER BY name'),
+    users: all('SELECT id, name, email, role, status, cell_phone, password_hash FROM users WHERE active = 1 ORDER BY name')
+      .map(({ password_hash, ...u }) => ({ ...u, has_login: Boolean(u.email && password_hash) })),
     numbers: svc.listNumbers().map((n) => ({ number: n.number, name: n.friendly_name, inbound_mode: n.inbound_mode, assigned_to: n.assigned_user_name, ai_agent: n.ai_agent_name, ring_group: n.ring_group_enabled ? { user_ids: JSON.parse(n.ring_group_user_ids || '[]'), ring_cells: !!n.ring_group_cells, extra_numbers: JSON.parse(n.ring_group_extra || '[]') } : null,
-      forwarding: n.inbound_mode === 'forward' ? { forward_to: n.forward_to, tracking_source: n.tracking_source, whisper: !!n.forward_whisper, press_1_to_accept: !!n.forward_screen, recording_notice: !!n.forward_disclosure } : null })),
+      ai_backup: n.ai_on_no_answer && n.ai_agent_name ? n.ai_agent_name : null,
+      forwarding: n.inbound_mode === 'forward' ? { forward_to: n.forward_to, teammate: n.forward_user_name || null, tracking_source: n.tracking_source, whisper: !!n.forward_whisper, press_1_to_accept: !!n.forward_screen, recording_notice: !!n.forward_disclosure } : null })),
   })));
+
+  server.registerTool('set_ai_backup', {
+    title: 'Have the AI agent answer when nobody picks up',
+    description: 'Turn on or off the AI backup for one of our numbers: if nobody answers within about 30 seconds, an AI agent answers instead of voicemail ' +
+      '(takes a message, transfers, texts the caller). On forwarding numbers the person answering must press 1 while the backup is on, so their cell\'s voicemail can\'t take the call first.',
+    inputSchema: {
+      number: z.string().describe('Which of our numbers'),
+      enabled: z.boolean().optional().describe('Default true'),
+      agent: z.string().optional().describe('AI agent name or id (defaults to the agent already set on the number, else "Receptionist", else the first active agent)'),
+    },
+  }, safe(({ number, enabled, agent }) => {
+    const n = svc.numberRow(number);
+    if (!n) throw new Error(`${number} is not one of your phone numbers.`);
+    const on = enabled !== false;
+    let agentId = n.ai_agent_id;
+    if (agent) { const a = svc.findAgent(agent); if (!a) throw new Error(`No AI agent matches "${agent}".`); agentId = a.id; }
+    if (on && !agentId) agentId = (svc.findAgent('Receptionist') || svc.findAgent())?.id;
+    if (on && !agentId) throw new Error('Create an AI agent first.');
+    const u = svc.updateNumber(n.id, { ai_agent_id: agentId, ai_on_no_answer: on });
+    return { number: u.number, ai_backup: u.ai_on_no_answer ? u.ai_agent_name : null };
+  }));
 
   server.registerTool('set_call_forwarding', {
     title: 'Make a number a forwarding / tracking number',
@@ -185,21 +209,25 @@ function buildServer() {
     inputSchema: {
       number: z.string().describe('Which of our numbers to change'),
       enabled: z.boolean().optional().describe('Default true. false = stop forwarding and ring the team instead'),
-      forward_to: z.string().optional().describe('Phone that should ring (required when turning forwarding on, unless already set)'),
+      forward_to: z.string().optional().describe('Phone that should ring (required when turning forwarding on, unless already set or a teammate is given)'),
+      teammate: z.string().optional().describe('Forward to this teammate\'s cell instead (name or email); calls are then logged under them'),
       tracking_source: z.string().optional().describe('Label for calls on this number, e.g. "Google Ads", "Website", "Yard sign"'),
       whisper: z.boolean().optional().describe('Tell the person answering where the call came from (default on)'),
       press_1_to_accept: z.boolean().optional().describe('They must press 1, so their voicemail cannot answer; missed calls go to our voicemail (default off)'),
       recording_notice: z.boolean().optional().describe('Caller hears "This call may be recorded" (default on)'),
     },
-  }, safe(({ number, enabled, forward_to, tracking_source, whisper, press_1_to_accept, recording_notice }) => {
+  }, safe(({ number, enabled, forward_to, teammate, tracking_source, whisper, press_1_to_accept, recording_notice }) => {
     const n = svc.numberRow(number);
     if (!n) throw new Error(`${number} is not one of your phone numbers.`);
     const on = enabled !== false;
+    let forward_user_id;
+    if (teammate) { const u = svc.findUser(teammate); if (!u) throw new Error(`No teammate matches "${teammate}".`); forward_user_id = u.id; }
+    else if (forward_to) forward_user_id = null;
     const updated = svc.updateNumber(n.id, {
-      inbound_mode: on ? 'forward' : 'ring_all', forward_to, tracking_source,
+      inbound_mode: on ? 'forward' : 'ring_all', forward_to, forward_user_id, tracking_source,
       forward_whisper: whisper, forward_screen: press_1_to_accept, forward_disclosure: recording_notice,
     });
-    return { number: updated.number, inbound_mode: updated.inbound_mode, forward_to: updated.forward_to, tracking_source: updated.tracking_source, whisper: !!updated.forward_whisper, press_1_to_accept: !!updated.forward_screen, recording_notice: !!updated.forward_disclosure };
+    return { number: updated.number, inbound_mode: updated.inbound_mode, forward_to: updated.forward_to, teammate: updated.forward_user_name || null, tracking_source: updated.tracking_source, whisper: !!updated.forward_whisper, press_1_to_accept: !!updated.forward_screen, recording_notice: !!updated.forward_disclosure };
   }));
 
   return server;

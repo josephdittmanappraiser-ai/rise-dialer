@@ -89,8 +89,11 @@ function dialTeam(twiml, { callerId, targets, callRow, stage }) {
   };
   for (const u of targets.users) {
     if (legs >= MAX_LEGS) break;
-    dial.client({ statusCallback: tw.url('/twilio/voice/leg-status'), statusCallbackEvent: 'answered' }, u.identity);
-    legs++;
+    // Tracked-only teammates (no login) have no browser phone, so only their cell can ring.
+    if (u.email && u.password_hash) {
+      dial.client({ statusCallback: tw.url('/twilio/voice/leg-status'), statusCallbackEvent: 'answered' }, u.identity);
+      legs++;
+    }
     if ((targets.ringCells || u.ring_cell) && u.cell_phone) addCell(u.cell_phone, u.id);
   }
   for (const n of targets.extra) addCell(n, null);
@@ -102,7 +105,7 @@ function dialTeam(twiml, { callerId, targets, callRow, stage }) {
 // sides live, so it shows up in the call log with a transcript and summary like any other call.
 const transcriptionName = (callId) => `rise-call-${callId}`;
 
-function forwardTwiml(twiml, num, row, caller) {
+function forwardTwiml(twiml, num, row, caller, forwardTo) {
   if (num.forward_disclosure) twiml.say({ voice: 'Polly.Joanna-Neural' }, 'This call may be recorded.');
   twiml.start().transcription({
     name: transcriptionName(row.id),
@@ -121,10 +124,13 @@ function forwardTwiml(twiml, num, row, caller) {
     action: tw.url(`/twilio/voice/dial-done?callId=${row.id}&stage=forward`),
     ...(config.recordCalls ? { record: 'record-from-answer-dual', recordingStatusCallback: tw.url('/twilio/voice/recording') } : {}),
   });
-  const announce = num.forward_whisper || num.forward_screen;
+  // With an AI backup, the person must press 1 — otherwise their cell's voicemail would
+  // "answer" first and the AI would never get the call.
+  const screen = Boolean(num.forward_screen || (num.ai_on_no_answer && num.ai_agent_id));
+  const announce = num.forward_whisper || screen;
   dial.number(announce
-    ? { url: tw.url(`/twilio/voice/whisper?callId=${row.id}&screen=${num.forward_screen ? 1 : 0}`), method: 'POST' }
-    : {}, num.forward_to);
+    ? { url: tw.url(`/twilio/voice/whisper?callId=${row.id}&screen=${screen ? 1 : 0}`), method: 'POST' }
+    : {}, forwardTo);
   return twiml;
 }
 
@@ -205,15 +211,19 @@ router.post('/voice/incoming', (req, res) => {
   let agent = num.ai_agent_id ? get('SELECT * FROM ai_agents WHERE id = ? AND active = 1', num.ai_agent_id) : null;
   if (!agent && num.inbound_mode === 'ai') agent = svc.findAgent(); // AI line with no agent picked: use the first active one
 
-  const forwarding = num.inbound_mode === 'forward' && Boolean(num.forward_to);
+  // Forwarding to a teammate uses their current cell and logs the call under their name.
+  const fwdUser = num.inbound_mode === 'forward' && num.forward_user_id
+    ? get('SELECT * FROM users WHERE id = ? AND active = 1', num.forward_user_id) : null;
+  const forwardTo = (fwdUser && e164(fwdUser.cell_phone)) || num.forward_to;
+  const forwarding = num.inbound_mode === 'forward' && Boolean(forwardTo);
   const row = svc.createCallRow({
     call_sid: req.body.CallSid, direction: 'inbound', kind: forwarding ? 'forward' : num.inbound_mode === 'ai' && agent ? 'ai' : 'human',
     from_number: caller, to_number: ourNum, our_number: ourNum, other_number: caller,
-    ai_agent_id: agent?.id, status: 'ringing',
-    tracking_source: num.tracking_source || null, forwarded_to: forwarding ? num.forward_to : null,
+    ai_agent_id: agent?.id, status: 'ringing', user_id: forwarding && fwdUser ? fwdUser.id : null,
+    tracking_source: num.tracking_source || null, forwarded_to: forwarding ? forwardTo : null,
   });
 
-  if (forwarding) return sendTwiml(res, forwardTwiml(twiml, num, row, caller));
+  if (forwarding) return sendTwiml(res, forwardTwiml(twiml, num, row, caller, forwardTo));
   if (num.inbound_mode === 'ai' && agent) return sendTwiml(res, aiTwiml(twiml, agent, row));
 
   const targets = ringTargets(num);

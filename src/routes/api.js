@@ -147,21 +147,43 @@ const admin = express.Router();
 admin.use(auth.requireAdmin);
 
 admin.get('/users', (req, res) => res.json(auth.listUsers()));
+// Email is optional. Without one, the teammate is tracked only: no login and no access —
+// their calls (ring groups, forwarding numbers) are just logged under their name for the admin.
 admin.post('/users', wrap((req, res) => {
   const { id, name, email, password, role, cell_phone, default_number_id, active, ring_cell } = req.body;
+  const mail = email === undefined ? undefined : (String(email || '').trim() || null);
+  if (password && String(password).length < 8) throw new Error('Password must be at least 8 characters.');
+  if (mail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mail)) throw new Error(`"${mail}" isn't a valid email.`);
+  const taken = (m, exceptId) => m && get('SELECT id FROM users WHERE email = ? COLLATE NOCASE AND id != ?', m, exceptId || 0);
+  if (taken(mail, id)) throw new Error(`${mail} is already used by another teammate.`);
+
   if (id) {
-    update('users', id, {
-      name, email, role, active: active === undefined ? undefined : (active ? 1 : 0),
+    const cur = get('SELECT * FROM users WHERE id = ?', Number(id));
+    if (!cur) throw Object.assign(new Error('Teammate not found.'), { status: 404 });
+    const finalMail = mail === undefined ? cur.email : mail;
+    if (!finalMail && cur.id === req.user.id) throw new Error("You can't remove your own login.");
+    if (finalMail && !cur.password_hash && !password) throw new Error('Add a temporary password so they can log in (or leave email blank to keep them tracked-only).');
+    if (role === 'admin' && !finalMail) throw new Error('An admin needs an email and password to log in.');
+    update('users', cur.id, {
+      name, email: mail, role: finalMail ? role : 'agent', active: active === undefined ? undefined : (active ? 1 : 0),
       cell_phone: cell_phone === undefined ? undefined : (e164(cell_phone) || null),
       default_number_id: default_number_id === undefined ? undefined : (default_number_id || null),
       ring_cell: ring_cell === undefined ? undefined : (ring_cell ? 1 : 0),
     }, ['name', 'email', 'role', 'active', 'cell_phone', 'default_number_id', 'ring_cell']);
-    if (password) run('UPDATE users SET password_hash = ? WHERE id = ?', auth.hashPassword(password), id);
-    return res.json(auth.publicUser(get('SELECT * FROM users WHERE id = ?', id)));
+    if (!finalMail) {
+      // Login taken away: clear the password and sign them out everywhere.
+      run('UPDATE users SET password_hash = NULL WHERE id = ?', cur.id);
+      run('DELETE FROM sessions WHERE user_id = ?', cur.id);
+    } else if (password) {
+      run('UPDATE users SET password_hash = ? WHERE id = ?', auth.hashPassword(password), cur.id);
+    }
+    return res.json(auth.publicUser(get('SELECT * FROM users WHERE id = ?', cur.id)));
   }
-  if (!name || !email || !password) throw new Error('Name, email and a temporary password are required.');
-  if (String(password).length < 8) throw new Error('Password must be at least 8 characters.');
-  res.json(auth.publicUser(auth.createUser({ name, email, password, role: role === 'admin' ? 'admin' : 'agent', cell_phone: e164(cell_phone) || null, default_number_id: default_number_id || null })));
+  if (!name) throw new Error('A name is required.');
+  if (mail && !password) throw new Error('Add a temporary password so they can log in (or leave email blank to keep them tracked-only).');
+  if (password && !mail) throw new Error('Add an email for their login, or leave both blank to keep them tracked-only.');
+  if (role === 'admin' && !mail) throw new Error('An admin needs an email and password to log in.');
+  res.json(auth.publicUser(auth.createUser({ name, email: mail, password, role: role === 'admin' ? 'admin' : 'agent', cell_phone: e164(cell_phone) || null, default_number_id: default_number_id || null })));
 }));
 
 admin.get('/numbers', (req, res) => res.json(svc.listNumbers()));

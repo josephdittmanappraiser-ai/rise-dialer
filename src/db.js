@@ -17,8 +17,8 @@ CREATE TABLE IF NOT EXISTS settings (
 CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
-  email TEXT NOT NULL UNIQUE COLLATE NOCASE,
-  password_hash TEXT NOT NULL,
+  email TEXT UNIQUE COLLATE NOCASE,            -- blank = tracked-only teammate with no login
+  password_hash TEXT,
   role TEXT NOT NULL DEFAULT 'agent',          -- admin | agent
   identity TEXT NOT NULL UNIQUE,               -- Twilio client identity for the browser phone
   default_number_id INTEGER,                   -- caller ID used for this user's outbound calls/texts
@@ -147,6 +147,45 @@ CREATE TABLE IF NOT EXISTS call_transcript_parts (
 );
 CREATE INDEX IF NOT EXISTS idx_transcript_parts_call ON call_transcript_parts(call_id);
 `);
+
+// Teammates don't need an email: someone added only so their calls are tracked gets no login.
+// Older databases required email + password, so rebuild the users table once (data is kept).
+const emailCol = db.prepare('PRAGMA table_info(users)').all().find((c) => c.name === 'email');
+if (emailCol && emailCol.notnull) {
+  const cols = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name).join(', ');
+  db.exec('PRAGMA foreign_keys = OFF');
+  try {
+    db.exec('BEGIN');
+    db.exec(`
+      CREATE TABLE users_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        email TEXT UNIQUE COLLATE NOCASE,
+        password_hash TEXT,
+        role TEXT NOT NULL DEFAULT 'agent',
+        identity TEXT NOT NULL UNIQUE,
+        default_number_id INTEGER,
+        cell_phone TEXT,
+        ring_cell INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'available',
+        active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      INSERT INTO users_new (${cols}) SELECT ${cols} FROM users;
+      DROP TABLE users;
+      ALTER TABLE users_new RENAME TO users;
+    `);
+    db.exec('COMMIT');
+    console.log('[db] Users can now be added without an email (tracked-only teammates)');
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  } finally {
+    db.exec('PRAGMA foreign_keys = ON');
+  }
+}
+// A tracking number can forward to a teammate's cell, so its calls are logged under them.
+addColumn('phone_numbers', 'forward_user_id', 'INTEGER REFERENCES users(id) ON DELETE SET NULL');
 
 // ---- tiny helpers -------------------------------------------------------
 const stmtCache = new Map();
