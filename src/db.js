@@ -200,6 +200,8 @@ CREATE TABLE IF NOT EXISTS call_legs (
 );
 CREATE INDEX IF NOT EXISTS idx_call_legs_call ON call_legs(call_id);
 `);
+// One phone (usually a teammate's cell) can be dialed first in line when a number rings the team.
+addColumn('phone_numbers', 'ring_first', 'TEXT');
 // A tracking number can forward to a teammate's cell, so its calls are logged under them.
 addColumn('phone_numbers', 'forward_user_id', 'INTEGER REFERENCES users(id) ON DELETE SET NULL');
 

@@ -40,7 +40,10 @@ function planLegs(targets, callerNumber) {
     if ((targets.ringCells || u.ring_cell || !hasApp) && u.cell_phone) addPhone(u.cell_phone, u.id, 'cell');
   }
   for (const n of targets.extra) addPhone(n, null, 'extra');
-  return [...legs, ...apps].slice(0, MAX_LEGS);
+  // The number's "ring first" phone goes to the front of the line.
+  const first = e164(targets.ringFirst || '');
+  const ordered = first ? [...legs.filter((l) => l.target === first), ...legs.filter((l) => l.target !== first)] : legs;
+  return [...ordered, ...apps].slice(0, MAX_LEGS);
 }
 
 // Place one call per phone. Runs right after the caller is put in the queue.

@@ -56,7 +56,7 @@ function ringTargets(numberRow) {
       ? all(`SELECT * FROM users WHERE active = 1 AND status = 'available' AND id IN (${ids.map(() => '?').join(',')}) ORDER BY id`, ...ids)
       : [];
     const extra = safeJson(numberRow.ring_group_extra, []).map(e164).filter(Boolean);
-    return { users, ringCells: Boolean(numberRow.ring_group_cells), extra };
+    return { users, ringCells: Boolean(numberRow.ring_group_cells), extra, ringFirst: numberRow.ring_first || null };
   }
   let users = [];
   if (numberRow.inbound_mode === 'user' && numberRow.assigned_user_id) {
@@ -65,7 +65,7 @@ function ringTargets(numberRow) {
     users = all("SELECT * FROM users WHERE active = 1 AND status = 'available' ORDER BY id LIMIT 10");
   }
   // "Ring cell phones too" works in every mode, not just ring groups.
-  return { users, ringCells: Boolean(numberRow.ring_group_cells), extra: [] };
+  return { users, ringCells: Boolean(numberRow.ring_group_cells), extra: [], ringFirst: numberRow.ring_first || null };
 }
 const hasTargets = (t) => t.users.length > 0 || t.extra.length > 0;
 
