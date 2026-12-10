@@ -80,6 +80,10 @@ function resultLine(r) {
     .filter(Boolean).join(' · ');
 }
 
+// Cartesia voices act on <emotion/>, <speed/>, <volume/> tags and [laughter]; keep them out of the call log.
+const voiceTagsAllowed = () => config.ai.voiceProvider === 'cartesia' && Boolean(config.cartesia.apiKey);
+const spoken = (text) => String(text || '').replace(/<\/?(emotion|speed|volume|break|spell)\b[^>]*>/gi, '').replace(/\[laughter\]/gi, '(laughs)').replace(/\s{2,}/g, ' ').trim();
+
 function nowCentral() {
   return new Date().toLocaleString('en-US', { timeZone: config.timezone, dateStyle: 'full', timeStyle: 'short' });
 }
@@ -98,7 +102,8 @@ ${contact ? `- Contact on file: ${contact.name || ''}${contact.company ? `, ${co
 
 # How to talk
 - Sound like a friendly, competent person on the phone. Keep each turn to one to three short sentences, then let them talk.
-- Plain spoken words only: no lists, bullet points, markdown, emojis or symbols. Say numbers the way people say them ("five hundred dollars", "Friday the fourteenth").
+- Plain spoken words only: no lists, bullet points, markdown, emojis or symbols. Say numbers the way people say them ("five hundred dollars", "Friday the fourteenth").${voiceTagsAllowed() ? `
+- Your voice understands two tags, and they are the only markup you may use: <emotion value="NAME"/> right before a sentence sets its feeling (NAME is one of: happy, excited, enthusiastic, flirtatious, curious, content, calm, sympathetic, surprised, amazed, grateful, affectionate, confident, apologetic, hesitant, contemplative), and [laughter] makes you laugh. They are never read out loud. Use them only where it fits what you are saying, and only if your instructions ask for them.` : ''}
 - Ask one question at a time. If the transcript of what they said looks garbled, ask them to repeat.
 - Never make up facts, amounts, dates or promises that are not in your instructions. If you don't know, say a team member will follow up and take a message.
 - If anyone asks whether you are an AI or a real person, say honestly that you are an AI assistant for ${business}.
@@ -232,7 +237,7 @@ class RelaySession {
       // Twilio already spoke the welcome greeting.
       this.messages.push({ role: 'user', content: '(The call connected.)' });
       this.messages.push({ role: 'assistant', content: this.agent.greeting });
-      this.transcript.push({ role: 'agent', text: this.agent.greeting, at: new Date().toISOString() });
+      this.transcript.push({ role: 'agent', text: spoken(this.agent.greeting), at: new Date().toISOString() });
     } else {
       // Claude opens the call itself (used for outbound calls so it can greet the person by name).
       this.enqueue(() => this.respond(
@@ -306,7 +311,7 @@ class RelaySession {
         if (!turn.aborted) {
           console.error('[relay] Claude error:', e.message);
           this.say(" Sorry, I'm having trouble on my end. Someone from our team will follow up with you.", true);
-          this.transcript.push({ role: 'agent', text: turn.text, at: new Date().toISOString() });
+          this.transcript.push({ role: 'agent', text: spoken(turn.text), at: new Date().toISOString() });
           this.outcome = this.outcome || 'AI error';
           this.scheduleEnd({ reason: 'hangup' }, 120);
           this.turn = null;
@@ -319,13 +324,13 @@ class RelaySession {
         const heard = (turn.heard || turn.text || '').trim();
         if (heard) {
           this.messages.push({ role: 'assistant', content: heard + ' —' });
-          this.transcript.push({ role: 'agent', text: heard + ' —', at: new Date().toISOString() });
+          this.transcript.push({ role: 'agent', text: spoken(heard) + ' —', at: new Date().toISOString() });
         }
         return;
       }
 
       spokenChars += turn.text.length;
-      if (turn.text.trim()) this.transcript.push({ role: 'agent', text: turn.text.trim(), at: new Date().toISOString() });
+      if (spoken(turn.text)) this.transcript.push({ role: 'agent', text: spoken(turn.text), at: new Date().toISOString() });
       this.messages.push({ role: 'assistant', content: final.content.length ? final.content : [{ type: 'text', text: '…' }] });
 
       const toolUses = final.content.filter((b) => b.type === 'tool_use');
@@ -434,4 +439,4 @@ function attachRelay(wss) {
   });
 }
 
-module.exports = { attachRelay, RelaySession, buildSystemPrompt, summarizeCall, resultLine, repairHistory, TOOLS, RESULT_LABELS };
+module.exports = { spoken, attachRelay, RelaySession, buildSystemPrompt, summarizeCall, resultLine, repairHistory, TOOLS, RESULT_LABELS };

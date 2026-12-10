@@ -16,7 +16,7 @@ Object.assign(process.env, {
   ANTHROPIC_API_KEY: 'sk-test', ANTHROPIC_BASE_URL: `http://localhost:${FAKE_AI_PORT}`,
   AI_CALL_HOURS: '0-24',
   ADMIN_EMAIL: 'joseph@test.com', ADMIN_PASSWORD: 'password123', ADMIN_NAME: 'Joseph Dittman',
-  AI_VOICE_PROVIDER: 'cartesia', CARTESIA_API_KEY: 'sk_car_test', CARTESIA_BASE_URL: `ws://localhost:${FAKE_CARTESIA_PORT}`,
+  AI_VOICE_PROVIDER: 'cartesia', CARTESIA_API_KEY: 'sk_car_test', CARTESIA_BASE_URL: `ws://localhost:${FAKE_CARTESIA_PORT}`, CARTESIA_SPEED: '1.1', CARTESIA_EMOTION: 'happy',
 });
 
 // ---------- fake Claude ----------
@@ -234,6 +234,30 @@ function twilioStream(callSid, params, { echoMarks = true } = {}) {
   await s3.ready;
   await until(() => redirects.length >= 3);
   assert.equal(redirects[2].sid, 'CAcart3'); assert.equal(JSON.parse(new URL(redirects[2].url).searchParams.get('handoff')).reason, 'hangup'); ok('bad key: call is hung up');
+
+  console.log('Cartesia voice — emotion tags and laughter');
+  assert.deepEqual(greet.generation_config, { speed: 1.1, emotion: 'happy' }); ok('overall speed/emotion settings sent with every request');
+  const sysCart = aiRequests.find((r) => r.stream).system;
+  assert.ok(sysCart.includes('<emotion value="NAME"/>') && sysCart.includes('[laughter]')); ok('Claude is told about the voice tags');
+  aiScript = [{ text: '<emotion value="excited"/>Oh hey, Ana! [laughter] Okay, I already like you.', tool: { name: 'end_call', input: { outcome: 'Done' } } }];
+  const inc4 = await hook('/twilio/voice/incoming', { From: '+17135550144', To: '+12545550199', CallSid: 'CAcart4' });
+  const callId4 = inc4.text.match(/name="callId" value="(\d+)"/)[1];
+  const before = cart.ttsReqs.length;
+  const s4 = twilioStream('CAcart4', { key, callId: callId4, greet: '0' });
+  await s4.ready;
+  await sleep(150);
+  sttSay({ type: 'turn.end', transcript: "I'm Ana." });
+  await until(() => redirects.length >= 4, 6000);
+  const sent4 = cart.ttsReqs.slice(before).filter((r) => r.transcript && r.transcript.includes('Ana') || (r.transcript || '').includes('<') || (r.transcript || '').includes('['));
+  const pieces = cart.ttsReqs.slice(before).map((r) => r.transcript || '');
+  assert.ok(pieces.every((t) => (t.split('<').length === t.split('>').length) && (t.split('[').length === t.split(']').length))); ok('a tag is never split across two messages to Cartesia');
+  assert.ok(pieces.join('').includes('<emotion value="excited"/>Oh hey, Ana! [laughter]')); ok('tags reach Cartesia intact');
+  await until(() => s4.closed);
+  await sleep(300);
+  const row4 = get('SELECT * FROM calls WHERE id = ?', Number(callId4));
+  const t4 = JSON.parse(row4.transcript).find((t) => t.role === 'agent');
+  assert.equal(t4.text, 'Oh hey, Ana! (laughs) Okay, I already like you.'); ok('call log shows the words without tags');
+  assert.ok(sent4.length >= 1);
 
   console.log('Cartesia voice — helpers');
   const { linearToMulaw, cartesiaVoiceFor } = require('../src/ai/cartesia-bridge');

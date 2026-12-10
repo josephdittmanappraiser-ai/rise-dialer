@@ -25,6 +25,14 @@ function cartesiaVoiceFor(agent) {
   return agent && agent.voice && UUID.test(agent.voice) ? agent.voice : config.cartesia.voice;
 }
 
+function generationConfig() {
+  const g = {};
+  if (config.cartesia.speed) g.speed = config.cartesia.speed;
+  if (config.cartesia.volume) g.volume = config.cartesia.volume;
+  if (config.cartesia.emotion) g.emotion = config.cartesia.emotion;
+  return Object.keys(g).length ? g : null;
+}
+
 function cartesiaUrl(path, params = {}) {
   const u = new URL(path, config.cartesia.baseUrl);
   for (const [k, v] of Object.entries({ ...params, cartesia_version: config.cartesia.version, api_key: config.cartesia.apiKey })) {
@@ -202,13 +210,22 @@ class CartesiaBridge {
       output_format: { container: 'raw', encoding: 'pcm_mulaw', sample_rate: SAMPLE_RATE },
       language: 'en',
       context_id: ctx.id,
+      ...(generationConfig() ? { generation_config: generationConfig() } : {}),
     };
     if (token) {
       ctx.text += token;
-      this.tts.send({ ...base, transcript: token, continue: true });
+      ctx.pending = (ctx.pending || '') + token;
+      // Don't send a half-written <emotion .../> or [laughter] tag; wait for the rest of it.
+      const open = Math.max(ctx.pending.lastIndexOf('<'), ctx.pending.lastIndexOf('['));
+      const closed = open >= 0 && ctx.pending.indexOf(ctx.pending[open] === '<' ? '>' : ']', open) !== -1;
+      const cut = open >= 0 && !closed && !last ? open : ctx.pending.length;
+      const ready = ctx.pending.slice(0, cut);
+      ctx.pending = ctx.pending.slice(cut);
+      if (ready) this.tts.send({ ...base, transcript: ready, continue: true });
     }
     if (last) {
       ctx.inputDone = true;
+      if (ctx.pending) { this.tts.send({ ...base, transcript: ctx.pending, continue: true }); ctx.pending = ''; }
       this.tts.send({ ...base, transcript: '', continue: false });
     }
   }
