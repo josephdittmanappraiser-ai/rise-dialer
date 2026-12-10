@@ -8,6 +8,7 @@ const { broadcast } = require('../events');
 const { e164, prettyPhone, safeJson } = require('../util');
 const ringing = require('../ringing');
 const leads = require('../leads');
+const cartesia = require('../ai/cartesia-bridge');
 
 const router = express.Router();
 const { VoiceResponse, MessagingResponse } = tw.twilio.twiml;
@@ -17,9 +18,19 @@ router.use(tw.validateTwilio);
 const TERMINAL = ['completed', 'busy', 'no-answer', 'failed', 'canceled'];
 const sendTwiml = (res, twiml) => res.type('text/xml').send(twiml.toString());
 
-// ConversationRelay TwiML that hands the call to the AI agent.
+// TwiML that hands the call to the AI agent: ConversationRelay (ElevenLabs voice), or a raw
+// Media Stream that we bridge to Cartesia (see src/ai/cartesia-bridge.js).
 function aiTwiml(twiml, agent, callRow) {
   const greetFirst = Boolean(agent.greeting) && !callRow.ai_context && callRow.direction === 'inbound';
+  if (cartesia.useCartesia()) {
+    const stream = twiml.connect().stream({ url: `${config.wsUrl}/ai/stream` });
+    stream.parameter({ name: 'callId', value: String(callRow.id) });
+    stream.parameter({ name: 'key', value: getSetting('relay_key') });
+    stream.parameter({ name: 'greet', value: greetFirst ? '1' : '0' });
+    // Normally the bridge redirects the call to ai-done itself; this catches a dropped stream.
+    twiml.redirect({ method: 'POST' }, tw.url(`/twilio/voice/ai-done?callId=${callRow.id}`));
+    return twiml;
+  }
   const connect = twiml.connect({ action: tw.url(`/twilio/voice/ai-done?callId=${callRow.id}`) });
   const relay = connect.conversationRelay({
     url: `${config.wsUrl}/ai/relay`,
@@ -423,7 +434,7 @@ router.post('/voice/ai-done', (req, res) => {
   const twiml = new VoiceResponse();
   const row = svc.getCall(Number(req.query.callId));
   let handoff = {};
-  try { handoff = JSON.parse(req.body.HandoffData || '{}'); } catch {}
+  try { handoff = JSON.parse(req.body.HandoffData || req.query.handoff || '{}'); } catch {}
   if (req.body.SessionStatus === 'failed') console.warn('[ai] session failed', req.body.ErrorCode, req.body.ErrorMessage);
 
   if (row && handoff.reason === 'transfer') {

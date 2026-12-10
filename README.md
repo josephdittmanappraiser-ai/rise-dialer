@@ -10,7 +10,7 @@ Your own JustCall-style phone system, built on Twilio, with Claude running the A
 - **Every call a person takes is transcribed.** Team calls answered in the app or on a cell, browser-phone calls, "Ring my cell" calls and forwarded calls all get a live two-sided transcript, a Claude summary and a recording, logged under whoever took the call.
 - **Browser softphone.** Call and answer from the dashboard, with mute, keypad, recording and a call log. There's also a **Ring my cell** button: it calls your cell first, then connects you to the other person, and the business number shows as the caller ID.
 - **Shared text inbox.** Two-way SMS/MMS by conversation, with live updates, unread counts, delivery status and contacts.
-- **AI voice agents.** Claude does the thinking and an ElevenLabs voice does the talking, through Twilio ConversationRelay. They can:
+- **AI voice agents.** Claude does the thinking. The voice is either ElevenLabs (through Twilio ConversationRelay, the default) or Cartesia (default voice "Paige"; see *Cartesia voices* below). They can:
   - answer an "AI line", or pick up when nobody answers
   - make outbound calls you start (or Claude starts), with instructions for that one call
   - take messages, transfer to a person, send the caller a text, work through phone menus (IVR), and leave voicemails
@@ -62,6 +62,15 @@ Create a key at console.anthropic.com (API Keys) and add a few dollars of credit
    - creates the Twilio API key and "TwiML App" the browser phone needs
    - imports every number on your Twilio account and points its call and text webhooks at the app
 
+### Cartesia voices (optional)
+To have every AI agent hear and speak through Cartesia instead of ElevenLabs, add two Railway variables:
+- `CARTESIA_API_KEY`: from play.cartesia.ai/keys
+- `AI_VOICE_PROVIDER`: `cartesia` (set it back to `elevenlabs`, or delete it, to switch back)
+
+Every agent then uses Paige (`86faee7e-bf54-4293-bd90-076138544609`). To give one agent a different Cartesia voice, put that voice's ID in the agent's voice field. Optional: `CARTESIA_VOICE_ID` (default voice), `CARTESIA_TTS_MODEL` (default `sonic-3.5`), `CARTESIA_STT_MODEL` (default `ink-2`).
+
+How it works: instead of ConversationRelay, Twilio streams the raw call audio to the app (`/ai/stream`). The app sends it to Cartesia speech-to-text, passes each finished sentence to Claude, and plays Claude's reply back with Cartesia text-to-speech (`src/ai/cartesia-bridge.js`). Interruptions, keypad presses, transfers and hang-ups work the same way as with ElevenLabs.
+
 ### 4. First login
 1. Open your Railway URL and log in.
 2. **Admin → Phone numbers:** click Sync (or Buy a number), then click **Edit** on each number to choose who rings, or whether the AI answers.
@@ -90,7 +99,7 @@ Click your status in the bottom-left corner to switch between Available and Away
 ## Approximate costs (US, at Twilio's published rates)
 - Phone number: about $1.15/month (local) or $2.15/month (toll-free)
 - Human calls: about $0.014/min outbound and $0.0085/min inbound, plus about $0.004/min for the browser leg. Recording is $0.0025/min.
-- AI calls: ConversationRelay is $0.07/min, which includes speech-to-text and the ElevenLabs voice. Add the phone minute and roughly $0.005–0.01/min for Claude Haiku, for about **$0.09–0.10 per AI minute** all in.
+- AI calls: ConversationRelay is $0.07/min, which includes speech-to-text and the ElevenLabs voice. Add the phone minute and roughly $0.005–0.01/min for Claude Haiku, for about **$0.09–0.10 per AI minute** all in. With Cartesia voices you skip ConversationRelay's $0.07/min and pay Cartesia's speech-to-text and text-to-speech instead (check cartesia.ai/pricing) plus a Twilio Media Stream ($0.004/min).
 - Calls that ring cells or forward: each cell leg that rings is an outbound minute (about $0.014/min); only the one that answers runs long
 - Live transcription now runs on every call a person takes. Check Twilio's current Voice pricing page for the real-time transcription rate; it's billed per minute
 - Texts: about $0.0083 per segment plus carrier fees
