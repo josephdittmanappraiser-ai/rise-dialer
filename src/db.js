@@ -210,6 +210,7 @@ addColumn('phone_numbers', 'lead_alerts', 'INTEGER NOT NULL DEFAULT 1');      //
 addColumn('phone_numbers', 'lead_alert_to', "TEXT NOT NULL DEFAULT '[]'");    // phones to alert; empty = admins' cells
 addColumn('phone_numbers', 'auto_reply', 'INTEGER NOT NULL DEFAULT 0');       // text new leads back once
 addColumn('phone_numbers', 'auto_reply_text', 'TEXT');
+addColumn('calls', 'new_lead', 'INTEGER NOT NULL DEFAULT 0');              // first-ever call from this phone
 
 // Team calls ring people's cell phones, not just the app. Turned on once for every
 // existing number (each number can still switch it off); new numbers start with it on.

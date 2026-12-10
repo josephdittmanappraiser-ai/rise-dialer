@@ -6,7 +6,8 @@
 // Per number (Admin → Phone numbers → Edit, or the set_lead_alerts Claude tool):
 // - Lead alerts: the first time a new lead calls or texts, text an alert to the chosen phones
 //   (blank = every admin with a cell saved) and post it to Slack if Slack is set up.
-// - Auto-reply: the first time a new lead calls or texts, send them this number's auto-reply text once.
+// - Auto-reply: send a new lead this number's auto-reply text once: right after their first text,
+//   or when their first call ends without a person picking up (missed, voicemail or AI answered).
 const { get, all } = require('./db');
 const tw = require('./twilio');
 const svc = require('./services');
@@ -72,9 +73,10 @@ async function handleInbound({ ourNumber, phone, channel, callId, messageId, bod
     const p = e164(phone);
     if (!isNewLead(p, { exceptCallId: callId || 0, exceptMessageId: messageId || 0 })) return { newLead: false };
     if (channel === 'text' && OPT_OUT.test(String(body || ''))) return { newLead: true };
+    if (channel === 'call' && callId) svc.updateCall(callId, { new_lead: 1 }); // auto-reply waits for the call to end
     const jobs = [];
     if (num.lead_alerts) jobs.push(sendAlert(num, p, { channel, body }));
-    if (num.auto_reply) jobs.push(sendAutoReply(num, p));
+    if (num.auto_reply && channel === 'text') jobs.push(sendAutoReply(num, p));
     await Promise.all(jobs);
     return { newLead: true };
   } catch (e) {
@@ -83,4 +85,25 @@ async function handleInbound({ ourNumber, phone, channel, callId, messageId, bod
   }
 }
 
-module.exports = { isNewLead, alertPhones, handleInbound };
+// Did a person on our side talk to the caller? (Not voicemail, not only the AI.)
+function personAnswered(row) {
+  if (row.kind === 'ai' || row.voicemail) return false;
+  if (row.kind === 'forward') return ['completed', 'in-progress'].includes(row.status) || Boolean(row.taken_leg && row.taken_leg !== 'none');
+  return Boolean(row.taken_leg && row.taken_leg !== 'none');
+}
+
+// A new lead's first call just ended: if nobody picked up, text them the auto-reply.
+async function handleCallEnded(row) {
+  try {
+    if (!row || row.direction !== 'inbound' || !row.new_lead || personAnswered(row)) return false;
+    const num = svc.numberRow(row.our_number);
+    if (!num || !num.auto_reply) return false;
+    await sendAutoReply(num, e164(row.other_number));
+    return true;
+  } catch (e) {
+    console.warn('[leads]', e.message);
+    return false;
+  }
+}
+
+module.exports = { isNewLead, alertPhones, handleInbound, handleCallEnded, personAnswered };

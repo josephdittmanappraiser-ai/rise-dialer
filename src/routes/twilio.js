@@ -240,7 +240,7 @@ router.post('/voice/incoming', (req, res) => {
     ai_agent_id: agent?.id, status: 'ringing', user_id: forwarding && fwdUser ? fwdUser.id : null,
     tracking_source: num.tracking_source || null, forwarded_to: forwarding ? forwardTo : null,
   });
-  // First call from a new lead: alert the team and send the number's auto-reply (if turned on).
+  // First call from a new lead: alert the team now; the auto-reply (if on) goes out when the call ends unanswered.
   leads.handleInbound({ ourNumber: ourNum, phone: caller, channel: 'call', callId: row.id });
 
   if (forwarding) return sendTwiml(res, forwardTwiml(twiml, num, row, caller, forwardTo));
@@ -476,6 +476,8 @@ router.post('/voice/status', (req, res) => {
       if (req.body.CallDuration) fields.duration = Math.max(Number(req.body.CallDuration), row.duration || 0);
     }
     svc.updateCall(row.id, fields);
+    // A new lead's first call ended without a person picking up: send the number's auto-reply.
+    if (TERMINAL.includes(status) && row.new_lead) leads.handleCallEnded(svc.getCall(row.id));
   }
   res.sendStatus(204);
 });
