@@ -67,7 +67,7 @@ To have every AI agent hear and speak through Cartesia instead of ElevenLabs, ad
 - `CARTESIA_API_KEY`: from play.cartesia.ai/keys
 - `AI_VOICE_PROVIDER`: `cartesia` (set it back to `elevenlabs`, or delete it, to switch back)
 
-Every agent then uses Paige (`86faee7e-bf54-4293-bd90-076138544609`). To give one agent a different Cartesia voice, put that voice's ID in the agent's voice field. Optional: `CARTESIA_VOICE_ID` (default voice), `CARTESIA_TTS_MODEL` (default `sonic-3.5`), `CARTESIA_STT_MODEL` (default `ink-2`).
+Every agent then uses Paige (`86faee7e-bf54-4293-bd90-076138544609`). To give one agent a different Cartesia voice, put that voice's ID in the agent's voice field. Optional: `CARTESIA_SPEED` (0.6–1.5), `CARTESIA_VOLUME` (0.5–2), `CARTESIA_EMOTION` (e.g. `happy`) for overall delivery; agents can also write `<emotion value="excited"/>` before a sentence and `[laughter]` (stripped from the call log). `CARTESIA_VOICE_ID` (default voice), `CARTESIA_TTS_MODEL` (default `sonic-3.5`), `CARTESIA_STT_MODEL` (default `ink-2`).
 
 How it works: instead of ConversationRelay, Twilio streams the raw call audio to the app (`/ai/stream`). The app sends it to Cartesia speech-to-text, passes each finished sentence to Claude, and plays Claude's reply back with Cartesia text-to-speech (`src/ai/cartesia-bridge.js`). Interruptions, keypad presses, transfers and hang-ups work the same way as with ElevenLabs.
 

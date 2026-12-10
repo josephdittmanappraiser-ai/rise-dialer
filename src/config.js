@@ -43,6 +43,11 @@ module.exports = {
     sttModel: env.CARTESIA_STT_MODEL || 'ink-2',
     version: env.CARTESIA_VERSION || '2026-08-14',
     baseUrl: env.CARTESIA_BASE_URL || 'wss://api.cartesia.ai',
+    // Optional overall delivery for every Cartesia call (sonic-3 models): speed 0.6–1.5, volume 0.5–2,
+    // emotion e.g. "happy". Sentences can still set their own with <emotion value="..."/> tags.
+    speed: env.CARTESIA_SPEED ? Number(env.CARTESIA_SPEED) : null,
+    volume: env.CARTESIA_VOLUME ? Number(env.CARTESIA_VOLUME) : null,
+    emotion: env.CARTESIA_EMOTION || '',
   },
 
   businessName: env.BUSINESS_NAME || 'Rise Public Adjusting',
