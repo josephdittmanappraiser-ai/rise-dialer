@@ -82,7 +82,7 @@ function resultLine(r) {
 
 // Cartesia voices act on <emotion/>, <speed/>, <volume/> tags and [laughter]; keep them out of the call log.
 const voiceTagsAllowed = () => config.ai.voiceProvider === 'cartesia' && Boolean(config.cartesia.apiKey);
-const spoken = (text) => String(text || '').replace(/<\/?(emotion|speed|volume|break|spell)\b[^>]*>/gi, '').replace(/\[laughter\]/gi, '(laughs)').replace(/\s{2,}/g, ' ').trim();
+const spoken = (text) => String(text || '').replace(/<\/?(emotion|speed|volume|break|spell)\b[^>]*>/gi, '').replace(/\[laughter\]/gi, '(laughs)').replace(/<[^>]*$/, '').replace(/\[[^\]]*$/, '').replace(/\s{2,}/g, ' ').trim();
 
 function nowCentral() {
   return new Date().toLocaleString('en-US', { timeZone: config.timezone, dateStyle: 'full', timeStyle: 'short' });
@@ -265,7 +265,7 @@ class RelaySession {
       const textOnly = last && last.role === 'assistant' && (typeof last.content === 'string' || (Array.isArray(last.content) && last.content.every((b) => b.type === 'text')));
       if (textOnly && heard) last.content = heard + ' —';
       const t = this.transcript[this.transcript.length - 1];
-      if (t && t.role === 'agent' && heard) t.text = heard + ' —';
+      if (t && t.role === 'agent' && heard) t.text = spoken(heard) + ' —';
     }
   }
 
@@ -359,6 +359,12 @@ class RelaySession {
     try {
       switch (name) {
         case 'end_call':
+          // Claude sometimes hangs up straight after the person says "yep" without a word.
+          // Make it say goodbye first (once; a second end_call in the same turn goes through).
+          if (!spokenChars && !this.goodbyeNudged && this.transcript.some((t) => t.role === 'caller')) {
+            this.goodbyeNudged = true;
+            return { result: 'Not hung up yet: you have not said anything out loud this turn, so the caller would hear silence and a click. Say your wrap-up and goodbye out loud now (everything your instructions say to say before hanging up), then call end_call again.' };
+          }
           this.outcome = input.outcome || 'Completed';
           this.scheduleEnd({ reason: 'hangup', outcome: this.outcome }, spokenChars);
           return { result: 'Ending the call.', stop: true };
