@@ -614,6 +614,7 @@
   function numberModal(n, users, agents) {
     const groupIds = parseList(n.ring_group_user_ids);
     const groupExtra = parseList(n.ring_group_extra).map(fmtPhone).join('\n');
+    const alertTo = parseList(n.lead_alert_to).map(fmtPhone).join('\n');
     const m = openOverlay(`
       <h3>${esc(fmtPhone(n.number))}</h3>
       <form id="nForm">
@@ -667,6 +668,15 @@
         <select name="ai_agent_id"><option value="">None</option>${agents.map((a) => `<option value="${a.id}" ${a.id === n.ai_agent_id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>
         <label class="check"><input type="checkbox" name="ai_on_no_answer" ${n.ai_on_no_answer ? 'checked' : ''}> If nobody picks up, the AI agent answers (instead of voicemail)</label>
         <p class="meta" style="margin:2px 0 0">Rings for about 30 seconds first. No agent picked = the Receptionist. On a forwarding number, the person answering will have to press 1, so their cell's voicemail can't take the call before the AI does.</p>
+
+        <div class="card card-pad" style="margin-top:14px;box-shadow:none">
+          <p class="meta" style="margin:0 0 4px">A <strong>new lead</strong> is a phone that has never called or texted you before (not a saved contact or teammate).</p>
+          <label class="check" style="margin:0"><input type="checkbox" name="lead_alerts" ${n.lead_alerts === 0 ? '' : 'checked'}> <span><strong>Text me when a new lead calls or texts</strong> this number (also posts to Slack if it's set up)</span></label>
+          <label>Send lead alerts to (one per line, blank = admins' cells)</label>
+          <textarea name="lead_alert_to" style="min-height:50px" placeholder="(832) 555-0123">${esc(alertTo)}</textarea>
+          <label class="check"><input type="checkbox" name="auto_reply" ${n.auto_reply ? 'checked' : ''}> <span><strong>Auto-reply to new leads</strong>: text them this message once, the first time they call or text</span></label>
+          <textarea name="auto_reply_text" maxlength="480" style="min-height:70px" placeholder="Thanks for reaching out to High Risers! Text us your move date, budget and the area you like, and we'll send you options.">${esc(n.auto_reply_text || '')}</textarea>
+        </div>
         <div class="err" id="nErr"></div>
         <div class="row" style="margin-top:10px"><button class="btn primary" type="submit">Save</button><button class="btn" type="button" id="nCancel">Cancel</button></div>
       </form>`, { center: true });
@@ -696,6 +706,7 @@
           forward_user_id: f.forward_user_id ? Number(f.forward_user_id) : null, ring_first: f.ring_first || '',
           forward_to: f.forward_user_id ? undefined : (f.forward_to || ''), tracking_source: f.tracking_source || '',
           forward_whisper: !!f.forward_whisper, forward_screen: !!f.forward_screen, forward_disclosure: !!f.forward_disclosure,
+          lead_alerts: !!f.lead_alerts, lead_alert_to: f.lead_alert_to || '', auto_reply: !!f.auto_reply, auto_reply_text: f.auto_reply_text || '',
         } });
         closeOverlay(); toast('Saved'); renderAdmin();
       } catch (err) { $('#nErr', m).textContent = err.message; }

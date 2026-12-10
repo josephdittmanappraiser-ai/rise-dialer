@@ -24,7 +24,7 @@ function buildServer() {
     instructions: 'Business phone system for calls and texts. Phone numbers can be given in any US format. ' +
       'Use list_text_threads / get_text_thread to read texts, send_text to reply, list_calls / get_call for call logs, AI summaries and transcripts, ' +
       'start_ai_call to have an AI agent phone someone with specific instructions, click_to_call to ring a teammate\'s cell and connect them, ' +
-      'set_ai_backup so an AI agent answers when nobody picks up, and set_call_forwarding to make a number a tracking line that forwards to a cell while recording and transcribing every call.',
+      'set_ai_backup so an AI agent answers when nobody picks up, and set_call_forwarding to make a number a tracking line that forwards to a cell while recording and transcribing every call, and set_lead_alerts to get a text when a new lead calls or texts and to auto-reply to new leads.',
   });
 
   server.registerTool('send_text', {
@@ -180,6 +180,7 @@ function buildServer() {
       ai_backup: n.ai_on_no_answer && n.ai_agent_name ? n.ai_agent_name : null,
       ring_cells: n.inbound_mode === 'ai' || n.inbound_mode === 'forward' ? null : !!n.ring_group_cells,
       ring_first: n.ring_first || null,
+      lead_alerts: !!n.lead_alerts, auto_reply: n.auto_reply ? (n.auto_reply_text || '') : null,
       forwarding: n.inbound_mode === 'forward' ? { forward_to: n.forward_to, teammate: n.forward_user_name || null, tracking_source: n.tracking_source, whisper: !!n.forward_whisper, press_1_to_accept: !!n.forward_screen, recording_notice: !!n.forward_disclosure } : null })),
   })));
 
@@ -216,6 +217,28 @@ function buildServer() {
     if (!n) throw new Error(`${number} is not one of your phone numbers.`);
     const u = svc.updateNumber(n.id, { ring_group_cells: enabled !== false, ring_first });
     return { number: u.number, ring_cells: !!u.ring_group_cells, ring_first: u.ring_first || null };
+  }));
+
+  server.registerTool('set_lead_alerts', {
+    title: 'New-lead alerts and auto-reply text for a number',
+    description: 'For one of our numbers: the first time a new lead (a phone that has never called or texted us, and is not a saved contact or teammate) calls or texts it, ' +
+      'text an alert to the chosen phones (blank = every admin with a cell saved; also posted to Slack if set up), and/or send the lead an auto-reply text once. ' +
+      'Lead alerts are on by default; the auto-reply is off until a message is written.',
+    inputSchema: {
+      number: z.string().describe('Which of our numbers'),
+      alerts: z.boolean().optional().describe('Turn new-lead alert texts on or off'),
+      alert_to: z.array(z.string()).optional().describe('Phones to text the alert to; empty list = admins\' cells'),
+      auto_reply: z.boolean().optional().describe('Turn the auto-reply text to new leads on or off'),
+      auto_reply_text: z.string().optional().describe('The auto-reply message (under 480 characters). Required the first time auto_reply is turned on'),
+    },
+  }, safe(({ number, alerts, alert_to, auto_reply, auto_reply_text }) => {
+    const n = svc.numberRow(number);
+    if (!n) throw new Error(`${number} is not one of your phone numbers.`);
+    const u = svc.updateNumber(n.id, { lead_alerts: alerts, lead_alert_to: alert_to, auto_reply, auto_reply_text });
+    return {
+      number: u.number, lead_alerts: !!u.lead_alerts, alert_to: require('./leads').alertPhones(u),
+      auto_reply: !!u.auto_reply, auto_reply_text: u.auto_reply_text || null,
+    };
   }));
 
   server.registerTool('set_call_forwarding', {

@@ -7,6 +7,7 @@ const svc = require('../services');
 const { broadcast } = require('../events');
 const { e164, prettyPhone, safeJson } = require('../util');
 const ringing = require('../ringing');
+const leads = require('../leads');
 
 const router = express.Router();
 const { VoiceResponse, MessagingResponse } = tw.twilio.twiml;
@@ -239,6 +240,8 @@ router.post('/voice/incoming', (req, res) => {
     ai_agent_id: agent?.id, status: 'ringing', user_id: forwarding && fwdUser ? fwdUser.id : null,
     tracking_source: num.tracking_source || null, forwarded_to: forwarding ? forwardTo : null,
   });
+  // First call from a new lead: alert the team and send the number's auto-reply (if turned on).
+  leads.handleInbound({ ourNumber: ourNum, phone: caller, channel: 'call', callId: row.id });
 
   if (forwarding) return sendTwiml(res, forwardTwiml(twiml, num, row, caller, forwardTo));
   if (num.inbound_mode === 'ai' && agent) return sendTwiml(res, aiTwiml(twiml, agent, row));
@@ -500,6 +503,8 @@ router.post('/sms/incoming', (req, res) => {
   if (r.changes) {
     const row = get('SELECT * FROM messages WHERE id = ?', Number(r.lastInsertRowid));
     broadcast('message', svc.decorateMessage(row));
+    // First text from a new lead: alert the team and send the number's auto-reply (if turned on).
+    leads.handleInbound({ ourNumber: row.our_number, phone: row.other_number, channel: 'text', messageId: row.id, body: row.body });
   }
   sendTwiml(res, new MessagingResponse());
 });

@@ -24,8 +24,27 @@ function updateNumber(id, body = {}) {
   if (!current) throw new Error('Phone number not found.');
   const { friendly_name, inbound_mode, assigned_user_id, ai_agent_id, ai_on_no_answer,
     ring_group_enabled, ring_group_user_ids, ring_group_cells, ring_group_extra,
-    forward_to, forward_user_id, tracking_source, forward_whisper, forward_screen, forward_disclosure, ring_first } = body;
+    forward_to, forward_user_id, tracking_source, forward_whisper, forward_screen, forward_disclosure, ring_first,
+    lead_alerts, lead_alert_to, auto_reply, auto_reply_text } = body;
   if (inbound_mode && !MODES.includes(inbound_mode)) throw new Error('Bad inbound mode');
+  // New-lead alerts go to these phones (blank = admins' cells); auto-reply texts new leads once.
+  let alertTo;
+  if (lead_alert_to !== undefined) {
+    const list = Array.isArray(lead_alert_to) ? lead_alert_to : String(lead_alert_to || '').split(/[\n,;]+/);
+    alertTo = list.map((s) => String(s).trim()).filter(Boolean).map((s) => {
+      const n = e164(s);
+      if (!/^\+\d{10,15}$/.test(n)) throw new Error(`"${s}" isn't a valid phone number for lead alerts.`);
+      if (get('SELECT id FROM phone_numbers WHERE number = ?', n)) throw new Error('Send lead alerts to a cell, not one of your own Rise Dialer numbers.');
+      return n;
+    });
+  }
+  let replyText;
+  if (auto_reply_text !== undefined) {
+    replyText = String(auto_reply_text || '').trim() || null;
+    if (replyText && replyText.length > 480) throw new Error('Keep the auto-reply under 480 characters (about 3 texts).');
+  }
+  const finalReply = replyText === undefined ? current.auto_reply_text : replyText;
+  if (auto_reply && !finalReply) throw new Error('Write the auto-reply message before turning it on.');
   let extra;
   if (ring_group_extra !== undefined) {
     const list = Array.isArray(ring_group_extra) ? ring_group_extra : String(ring_group_extra || '').split(/[\n,;]+/);
@@ -88,9 +107,14 @@ function updateNumber(id, body = {}) {
     forward_whisper: bit(forward_whisper),
     forward_screen: bit(forward_screen),
     forward_disclosure: bit(forward_disclosure),
+    lead_alerts: bit(lead_alerts),
+    lead_alert_to: alertTo === undefined ? undefined : JSON.stringify(alertTo),
+    auto_reply: bit(auto_reply),
+    auto_reply_text: replyText,
   }, ['friendly_name', 'inbound_mode', 'assigned_user_id', 'ai_agent_id', 'ai_on_no_answer',
     'ring_group_enabled', 'ring_group_user_ids', 'ring_group_cells', 'ring_group_extra',
-    'forward_to', 'forward_user_id', 'ring_first', 'tracking_source', 'forward_whisper', 'forward_screen', 'forward_disclosure']);
+    'forward_to', 'forward_user_id', 'ring_first', 'tracking_source', 'forward_whisper', 'forward_screen', 'forward_disclosure',
+    'lead_alerts', 'lead_alert_to', 'auto_reply', 'auto_reply_text']);
   return listNumbers().find((n) => n.id === current.id);
 }
 
