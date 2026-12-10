@@ -139,7 +139,7 @@ function buildServer() {
       name: z.string().optional(),
       instructions: z.string().optional(),
       greeting: z.string().optional().describe('First line spoken on inbound calls'),
-      voice: z.string().optional().describe('ElevenLabs voice ID (optional)'),
+      voice: z.string().optional().describe('Voice ID (optional): an ElevenLabs voice ID, or a Cartesia voice ID when Cartesia voices are on'),
       transfer_number: z.string().optional().describe('Where to send calls that need a person; blank rings the team in the app'),
       business_name: z.string().optional().describe('Who the agent says it is calling for (blank = the main business name)'),
       active: z.boolean().optional(),

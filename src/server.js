@@ -8,6 +8,7 @@ const { randomToken } = require('./util');
 const auth = require('./auth');
 const tw = require('./twilio');
 const { attachRelay } = require('./ai/agent');
+const { attachStream } = require('./ai/cartesia-bridge');
 
 // One-time secrets kept in the database.
 if (!getSetting('relay_key')) setSetting('relay_key', randomToken(24));
@@ -50,8 +51,11 @@ app.get('*splat', (req, res) => res.sendFile(path.join(__dirname, '..', 'public'
 const server = http.createServer(app);
 const wss = new WebSocketServer({ noServer: true });
 attachRelay(wss);
+const streamWss = new WebSocketServer({ noServer: true });
+attachStream(streamWss);
 server.on('upgrade', (req, socket, head) => {
   if (req.url.startsWith('/ai/relay')) wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
+  else if (req.url.startsWith('/ai/stream')) streamWss.handleUpgrade(req, socket, head, (ws) => streamWss.emit('connection', ws, req));
   else socket.destroy();
 });
 

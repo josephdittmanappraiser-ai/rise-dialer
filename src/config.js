@@ -29,9 +29,20 @@ module.exports = {
     voiceModel: env.AI_VOICE_MODEL || 'claude-haiku-5-5',
     summaryModel: env.AI_SUMMARY_MODEL || 'claude-haiku-5-5',
     defaultVoice: env.AI_DEFAULT_VOICE || 'UgBBYS2sOqTuMpoF3BR0', // ElevenLabs voice ID (Twilio default)
+    // 'cartesia' = AI calls hear and speak through Cartesia (needs CARTESIA_API_KEY); anything else = ElevenLabs via Twilio.
+    voiceProvider: (env.AI_VOICE_PROVIDER || 'elevenlabs').toLowerCase(),
     // Outbound AI calls are only placed inside this window (24-hour clock, in TZ_DISPLAY time).
     // TCPA calling hours are 8 AM–9 PM in the called person's local time.
     callHours: env.AI_CALL_HOURS || '8-21',
+  },
+
+  cartesia: {
+    apiKey: env.CARTESIA_API_KEY || '',
+    voice: env.CARTESIA_VOICE_ID || '86faee7e-bf54-4293-bd90-076138544609', // Paige - Frontline Navigator
+    ttsModel: env.CARTESIA_TTS_MODEL || 'sonic-3.5',
+    sttModel: env.CARTESIA_STT_MODEL || 'ink-2',
+    version: env.CARTESIA_VERSION || '2026-08-14',
+    baseUrl: env.CARTESIA_BASE_URL || 'wss://api.cartesia.ai',
   },
 
   businessName: env.BUSINESS_NAME || 'Rise Public Adjusting',

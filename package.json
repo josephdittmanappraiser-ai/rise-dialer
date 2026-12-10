@@ -5,7 +5,7 @@
   "main": "src/server.js",
   "scripts": {
     "start": "node --no-warnings src/server.js",
-    "test": "node --no-warnings test/e2e.js",
+    "test": "node --no-warnings test/e2e.js && node --no-warnings test/cartesia.js",
     "demo": "node --no-warnings test/demo.js"
   },
   "dependencies": {

@@ -1,0 +1,247 @@
+// Test for AI calls on a Cartesia voice: fake Twilio Media Stream + fake Cartesia + fake Claude.
+// Run: node test/cartesia.js
+const http = require('http');
+const assert = require('assert');
+const fs = require('fs');
+const { WebSocketServer } = require('ws');
+
+const DATA = '/tmp/rd-cartesia-' + Date.now();
+const PORT = 3242;
+const FAKE_AI_PORT = 3243;
+const FAKE_CARTESIA_PORT = 3244;
+Object.assign(process.env, {
+  PORT: String(PORT), DATA_DIR: DATA, PUBLIC_URL: `http://localhost:${PORT}`,
+  TWILIO_ACCOUNT_SID: 'AC' + '0'.repeat(32), TWILIO_AUTH_TOKEN: 'testtoken',
+  TWILIO_API_KEY_SID: 'SK' + '1'.repeat(32), TWILIO_API_KEY_SECRET: 'secret', TWILIO_TWIML_APP_SID: 'AP' + '2'.repeat(32),
+  ANTHROPIC_API_KEY: 'sk-test', ANTHROPIC_BASE_URL: `http://localhost:${FAKE_AI_PORT}`,
+  AI_CALL_HOURS: '0-24',
+  ADMIN_EMAIL: 'joseph@test.com', ADMIN_PASSWORD: 'password123', ADMIN_NAME: 'Joseph Dittman',
+  AI_VOICE_PROVIDER: 'cartesia', CARTESIA_API_KEY: 'sk_car_test', CARTESIA_BASE_URL: `ws://localhost:${FAKE_CARTESIA_PORT}`,
+});
+
+// ---------- fake Claude ----------
+const aiRequests = [];
+let aiScript = [];
+http.createServer((req, res) => {
+  let body = '';
+  req.on('data', (c) => (body += c));
+  req.on('end', () => {
+    const j = JSON.parse(body);
+    aiRequests.push(j);
+    if (!j.stream) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ id: 'm', type: 'message', role: 'assistant', model: j.model, stop_reason: 'end_turn', content: [{ type: 'text', text: '{"summary":"Ana wants a two bed in Midtown.","outcome":"Lead taken","follow_up":"Text Ana options"}' }], usage: { input_tokens: 1, output_tokens: 1 } }));
+    }
+    const step = aiScript.shift() || { text: 'Okay.' };
+    const events = [['message_start', { type: 'message_start', message: { id: 'msg', type: 'message', role: 'assistant', model: j.model, content: [], stop_reason: null, usage: { input_tokens: 1, output_tokens: 0 } } }]];
+    let idx = 0;
+    if (step.text) {
+      events.push(['content_block_start', { type: 'content_block_start', index: idx, content_block: { type: 'text', text: '' } }]);
+      for (const part of step.text.match(/.{1,8}/g)) events.push(['content_block_delta', { type: 'content_block_delta', index: idx, delta: { type: 'text_delta', text: part } }]);
+      events.push(['content_block_stop', { type: 'content_block_stop', index: idx }]);
+      idx++;
+    }
+    for (const tool of step.tool ? [step.tool] : []) {
+      events.push(['content_block_start', { type: 'content_block_start', index: idx, content_block: { type: 'tool_use', id: 'tu_' + Math.random().toString(36).slice(2), name: tool.name, input: {} } }]);
+      events.push(['content_block_delta', { type: 'content_block_delta', index: idx, delta: { type: 'input_json_delta', partial_json: JSON.stringify(tool.input) } }]);
+      events.push(['content_block_stop', { type: 'content_block_stop', index: idx }]);
+      idx++;
+    }
+    events.push(['message_delta', { type: 'message_delta', delta: { stop_reason: step.tool ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 5 } }]);
+    events.push(['message_stop', { type: 'message_stop' }]);
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    for (const [ev, data] of events) res.write(`event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`);
+    res.end();
+  });
+}).listen(FAKE_AI_PORT);
+
+// ---------- fake Cartesia ----------
+const cart = { sttUrls: [], ttsUrls: [], sttBytes: 0, sttSockets: [], ttsReqs: [], cancels: [] };
+const cartWss = new WebSocketServer({ port: FAKE_CARTESIA_PORT });
+cartWss.on('connection', (ws, req) => {
+  if (req.url.startsWith('/stt/turns/websocket')) {
+    cart.sttUrls.push(req.url);
+    cart.sttSockets.push(ws);
+    ws.on('message', (d, isBinary) => { if (isBinary) cart.sttBytes += d.length; });
+  } else if (req.url.startsWith('/tts/websocket')) {
+    cart.ttsUrls.push(req.url);
+    ws.on('message', (d) => {
+      const m = JSON.parse(d.toString());
+      if (m.cancel) { cart.cancels.push(m.context_id); return; }
+      cart.ttsReqs.push(m);
+      if (m.transcript) ws.send(JSON.stringify({ type: 'chunk', context_id: m.context_id, data: Buffer.alloc(m.transcript.length * 40, 0x7f).toString('base64'), done: false, step_time: 1 }));
+      if (m.continue === false) setTimeout(() => ws.send(JSON.stringify({ type: 'done', context_id: m.context_id, done: true })), 20);
+    });
+  } else ws.close();
+});
+const ctxText = (id) => cart.ttsReqs.filter((r) => r.context_id === id).map((r) => r.transcript || '').join('');
+const ctxSaying = (word) => { const ids = [...new Set(cart.ttsReqs.map((r) => r.context_id))]; return ids.find((id) => ctxText(id).includes(word)); };
+const sttSay = (ev) => cart.sttSockets[cart.sttSockets.length - 1].send(JSON.stringify(ev));
+
+// ---------- stub Twilio REST ----------
+const tw = require('../src/twilio');
+const redirects = [];
+tw.ensureVoiceSetup = async () => {};
+tw.syncNumbers = async () => [];
+tw.sendSms = async () => ({ sid: 'SM1', status: 'queued' });
+tw.client = () => ({ calls: (sid) => ({ update: async (p) => { redirects.push({ sid, ...p }); return {}; } }) });
+const { run } = require('../src/db');
+run("INSERT INTO phone_numbers (number, friendly_name, twilio_sid, inbound_mode) VALUES ('+12545550199', 'AI line', 'PN2', 'ai')");
+
+require('../src/server');
+const twilio = require('twilio');
+const WebSocket = require('ws');
+const base = `http://localhost:${PORT}`;
+async function hook(path, params) {
+  const url = base + path;
+  const sig = twilio.getExpectedTwilioSignature('testtoken', url, params);
+  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Twilio-Signature': sig }, body: new URLSearchParams(params).toString() });
+  return { status: r.status, text: await r.text() };
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const until = async (fn, ms = 3000) => { const t = Date.now(); while (!fn()) { if (Date.now() - t > ms) throw new Error('timed out waiting'); await sleep(20); } };
+let passed = 0;
+const ok = (name) => { passed++; console.log('  ✓', name); };
+
+// A fake Twilio Media Stream. echoMarks = pretend the audio finished playing.
+function twilioStream(callSid, params, { echoMarks = true } = {}) {
+  const ws = new WebSocket(`ws://localhost:${PORT}/ai/stream`);
+  const s = { ws, media: [], marks: [], clears: 0, closed: false, echoMarks };
+  ws.on('message', (d) => {
+    const m = JSON.parse(d.toString());
+    if (m.event === 'media') s.media.push(Buffer.from(m.media.payload, 'base64'));
+    if (m.event === 'mark') { s.marks.push(m.mark.name); if (s.echoMarks) setTimeout(() => ws.send(JSON.stringify({ event: 'mark', streamSid: 'MZ1', mark: m.mark })), 5); }
+    if (m.event === 'clear') s.clears++;
+  });
+  ws.on('close', () => { s.closed = true; });
+  s.ready = new Promise((r) => ws.on('open', () => {
+    ws.send(JSON.stringify({ event: 'connected', protocol: 'Call', version: '1.0.0' }));
+    ws.send(JSON.stringify({ event: 'start', streamSid: 'MZ1', start: { streamSid: 'MZ1', callSid, tracks: ['inbound'], customParameters: params, mediaFormat: { encoding: 'audio/x-mulaw', sampleRate: 8000, channels: 1 } } }));
+    r();
+  }));
+  s.audio = (bytes) => ws.send(JSON.stringify({ event: 'media', streamSid: 'MZ1', media: { track: 'inbound', payload: Buffer.alloc(bytes, 0xff).toString('base64') } }));
+  return s;
+}
+
+(async () => {
+  await sleep(500);
+
+  console.log('Cartesia voice — inbound AI line');
+  const inc = await hook('/twilio/voice/incoming', { From: '+17135550142', To: '+12545550199', CallSid: 'CAcart1' });
+  assert.ok(inc.text.includes('<Stream url="ws://localhost:3242/ai/stream"') && !inc.text.includes('ConversationRelay')); ok('AI line streams audio to Rise Dialer instead of ConversationRelay');
+  const key = inc.text.match(/name="key" value="([^"]+)"/)[1];
+  const callId = inc.text.match(/name="callId" value="(\d+)"/)[1];
+  assert.ok(inc.text.includes('name="greet" value="1"')); ok('inbound call asks the bridge to speak the greeting');
+
+  aiScript = [
+    { text: 'Oh nice, Midtown is a great pick! How many bedrooms are you thinking?' },
+    { text: 'Two bed, perfect. And what kind of budget are we working with?' },
+    { text: 'Gotcha, I saved all that.', tool: { name: 'take_message', input: { caller_name: 'Ana', message: '2 bed in Midtown, $1,800, moving Jan 15' } } },
+    { text: 'A locator will text you options shortly. Bye!', tool: { name: 'end_call', input: { outcome: 'Lead taken' } } },
+  ];
+  const s = twilioStream('CAcart1', { key, callId, greet: '1' });
+  await s.ready;
+  await until(() => cart.ttsReqs.length >= 2);
+  const greet = cart.ttsReqs[0];
+  assert.ok(greet.transcript.startsWith('Thanks for calling')); ok('greeting sent to Cartesia text-to-speech');
+  assert.equal(greet.voice.id, '86faee7e-bf54-4293-bd90-076138544609'); assert.equal(greet.voice.mode, 'id'); ok('uses the Paige voice by default');
+  assert.deepEqual(greet.output_format, { container: 'raw', encoding: 'pcm_mulaw', sample_rate: 8000 }); ok('asks Cartesia for phone audio (8 kHz mu-law)');
+  await until(() => s.media.length >= 1);
+  ok('greeting audio played into the call');
+  const sttUrl = new URL(cart.sttUrls[0], 'ws://x');
+  assert.equal(sttUrl.searchParams.get('encoding'), 'pcm_mulaw'); assert.equal(sttUrl.searchParams.get('sample_rate'), '8000');
+  assert.equal(sttUrl.searchParams.get('model'), 'ink-2'); assert.equal(sttUrl.searchParams.get('api_key'), 'sk_car_test'); ok('speech-to-text opened with phone audio settings + API key');
+  assert.ok(new URL(cart.ttsUrls[0], 'ws://x').searchParams.get('cartesia_version')); ok('Cartesia API version sent');
+
+  s.audio(1600); s.audio(1600);
+  await until(() => cart.sttBytes >= 3200);
+  ok("caller's audio forwarded to speech-to-text");
+
+  await sleep(100);
+  sttSay({ type: 'turn.start' });
+  sttSay({ type: 'turn.end', transcript: "Hi, I'm Ana, looking for a place in Midtown." });
+  await until(() => ctxSaying('Midtown'));
+  const firstAi = aiRequests.find((r) => r.stream);
+  assert.ok(firstAi.messages.some((m) => typeof m.content === 'string' && m.content.includes('Ana'))); ok('finished caller turn goes to Claude');
+  assert.equal(firstAi.messages[1].content.startsWith('Thanks for calling'), true); ok('greeting is in the conversation history');
+  const replyCtx = ctxSaying('Midtown');
+  assert.notEqual(replyCtx, greet.context_id); ok('each reply gets its own voice context');
+  await until(() => cart.ttsReqs.some((r) => r.context_id === replyCtx && r.continue === false));
+  ok('reply finished with continue=false');
+
+  console.log('Cartesia voice — caller talks over Paige');
+  await sleep(150);
+  s.echoMarks = false; // audio still "playing"
+  sttSay({ type: 'turn.end', transcript: 'Two bedrooms.' });
+  await until(() => ctxSaying('budget'));
+  const bargedCtx = ctxSaying('budget');
+  await sleep(100);
+  sttSay({ type: 'turn.start' });
+  sttSay({ type: 'turn.update', transcript: 'Oh and' });
+  await until(() => s.clears >= 1);
+  ok("Paige stops talking (Twilio 'clear') when the caller cuts in");
+  await until(() => cart.cancels.includes(bargedCtx));
+  ok('the cut-off reply is cancelled at Cartesia');
+  s.echoMarks = true;
+
+  sttSay({ type: 'turn.end', transcript: 'Oh and my budget is eighteen hundred, moving January fifteenth.' });
+  await until(() => aiRequests.filter((r) => r.stream).length >= 4);
+  const afterCut = aiRequests.filter((r) => r.stream)[2];
+  const cutMsg = afterCut.messages.find((m) => m.role === 'assistant' && typeof m.content === 'string' && m.content.endsWith(' —'));
+  assert.ok(cutMsg !== undefined); ok('Claude is told its reply was cut off');
+
+  console.log('Cartesia voice — end of call');
+  await until(() => redirects.length >= 1, 6000);
+  const r = redirects[0];
+  assert.equal(r.sid, 'CAcart1'); assert.ok(r.url.includes(`/twilio/voice/ai-done?callId=${callId}`)); ok('call redirected to ai-done after the goodbye played');
+  const handoff = JSON.parse(new URL(r.url).searchParams.get('handoff'));
+  assert.equal(handoff.reason, 'hangup'); ok('hangup handoff passed along');
+  await until(() => s.closed);
+  ok('media stream closed');
+  const done = await hook(`/twilio/voice/ai-done?callId=${callId}&handoff=${encodeURIComponent(JSON.stringify(handoff))}`, { CallSid: 'CAcart1' });
+  assert.ok(done.text.includes('<Hangup')); ok('ai-done hangs up');
+  await until(() => cart.sttSockets.every((w) => w.readyState >= 2), 3000);
+  ok('Cartesia connections closed');
+  await sleep(300);
+  const { get } = require('../src/db');
+  const row = get('SELECT * FROM calls WHERE id = ?', Number(callId));
+  assert.ok(row.notes.includes('Midtown')); ok('take_message saved the lead');
+  const transcript = JSON.parse(row.transcript);
+  assert.ok(transcript.some((t) => t.role === 'caller' && t.text.includes('Ana'))); assert.ok(transcript.some((t) => t.role === 'agent' && t.text.includes('locator'))); ok('transcript saved');
+  assert.ok((row.summary || '').includes('Midtown')); ok('summary saved');
+
+  console.log('Cartesia voice — transfer and keypad');
+  aiScript = [
+    { text: 'Let me press one for claims.', tool: { name: 'press_keys', input: { digits: '1' } } },
+    { text: 'Sure, connecting you now.', tool: { name: 'transfer_to_human', input: { reason: 'Wants a person' } } },
+  ];
+  const inc2 = await hook('/twilio/voice/incoming', { From: '+17135550143', To: '+12545550199', CallSid: 'CAcart2' });
+  const callId2 = inc2.text.match(/name="callId" value="(\d+)"/)[1];
+  const s2 = twilioStream('CAcart2', { key, callId: callId2, greet: '0' });
+  await s2.ready;
+  await sleep(150);
+  sttSay({ type: 'turn.end', transcript: 'Press one for claims.' });
+  await until(() => s2.media.some((b) => b.length === 2000)); // 150 ms tone + 100 ms gap at 8 bytes/ms
+  ok('press_keys plays a DTMF tone into the call');
+  sttSay({ type: 'turn.end', transcript: 'Can I talk to a real person?' });
+  await until(() => redirects.length >= 2, 6000);
+  assert.equal(JSON.parse(new URL(redirects[1].url).searchParams.get('handoff')).reason, 'transfer'); ok('transfer handoff passed along');
+  const t = await hook(`/twilio/voice/ai-done?callId=${callId2}&handoff=${encodeURIComponent(new URL(redirects[1].url).searchParams.get('handoff'))}`, { CallSid: 'CAcart2' });
+  assert.ok(!t.text.includes('<Hangup/>') || t.text.includes('<Record')); ok('ai-done sends the call to the team (or voicemail) on transfer');
+
+  console.log('Cartesia voice — security');
+  const s3 = twilioStream('CAcart3', { key: 'wrong', callId: callId2, greet: '0' });
+  await s3.ready;
+  await until(() => redirects.length >= 3);
+  assert.equal(redirects[2].sid, 'CAcart3'); assert.equal(JSON.parse(new URL(redirects[2].url).searchParams.get('handoff')).reason, 'hangup'); ok('bad key: call is hung up');
+
+  console.log('Cartesia voice — helpers');
+  const { linearToMulaw, cartesiaVoiceFor } = require('../src/ai/cartesia-bridge');
+  assert.equal(linearToMulaw(0), 0xff); assert.equal(linearToMulaw(32767), 0x80); assert.equal(linearToMulaw(-32768), 0x00); ok('mu-law encoder matches G.711');
+  assert.equal(cartesiaVoiceFor({ voice: 'UgBBYS2sOqTuMpoF3BR0' }), '86faee7e-bf54-4293-bd90-076138544609'); ok('ElevenLabs voice IDs fall back to Paige');
+  assert.equal(cartesiaVoiceFor({ voice: 'a0e99841-438c-4a64-b679-ae501e7d6091' }), 'a0e99841-438c-4a64-b679-ae501e7d6091'); ok('an agent can pick its own Cartesia voice');
+
+  console.log(`\nAll ${passed} checks passed.`);
+  fs.rmSync(DATA, { recursive: true, force: true });
+  process.exit(0);
+})().catch((e) => { console.error('\nFAILED:', e); process.exit(1); });

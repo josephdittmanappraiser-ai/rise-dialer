@@ -426,7 +426,7 @@
     $('#main').innerHTML = `
       <div class="page-head"><h2>AI Agents</h2><div class="spacer"></div><button class="btn ai" id="aiCallBtn">🤖 Start an AI call</button><button class="btn primary" id="newAgent">+ New agent</button></div>
       ${S.aiConfigured ? '' : '<div class="banner">AI is not switched on yet — add ANTHROPIC_API_KEY in Railway to turn on AI calls.</div>'}
-      <p class="muted" style="margin-top:-6px">Agents answer calls on any number you set to "AI" (Admin → Phone numbers), pick up missed calls, and make outbound calls you or Claude start. They speak with an ElevenLabs voice and think with Claude.</p>
+      <p class="muted" style="margin-top:-6px">Agents answer calls on any number you set to "AI" (Admin → Phone numbers), pick up missed calls, and make outbound calls you or Claude start. They think with Claude and speak with an ElevenLabs voice, or a Cartesia voice (Paige by default) when Cartesia is turned on.</p>
       <div class="grid2" id="agentGrid"></div>`;
     $('#newAgent').onclick = () => agentModal();
     $('#aiCallBtn').onclick = () => aiCallModal();
@@ -452,7 +452,7 @@
         <label>Instructions — who it works for, what it can say, how to handle situations</label><textarea name="instructions" style="min-height:220px" required>${esc(a.instructions || '')}</textarea>
         <div class="row">
           <div><label>Transfer calls to (blank = ring the team in the app)</label><input type="tel" name="transfer_number" value="${esc(a.transfer_number || '')}"></div>
-          <div><label>ElevenLabs voice ID (optional)</label><input type="text" name="voice" value="${esc(a.voice || '')}" placeholder="Default voice"></div>
+          <div><label>Voice ID (optional: ElevenLabs, or Cartesia when it is on)</label><input type="text" name="voice" value="${esc(a.voice || '')}" placeholder="Default voice"></div>
         </div>
         <label>Calls on behalf of (blank = your main business name)</label><input type="text" name="business_name" value="${esc(a.business_name || '')}" placeholder="e.g. Texas Insurance Appraisals, the office of Joseph Dittman">
         <label class="check"><input type="checkbox" name="active" ${a.active === 0 ? '' : 'checked'}> Active</label>
