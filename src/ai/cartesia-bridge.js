@@ -12,7 +12,7 @@ const crypto = require('crypto');
 const WebSocket = require('ws');
 const config = require('../config');
 const tw = require('../twilio');
-const { RelaySession } = require('./agent');
+const { RelaySession, spoken: spokenText } = require('./agent');
 const { safeJson } = require('../util');
 
 const SAMPLE_RATE = 8000; // Twilio streams 8 kHz mu-law, one byte per sample
@@ -285,7 +285,8 @@ class CartesiaBridge {
     if (this.tws.readyState === WebSocket.OPEN) this.tws.send(JSON.stringify({ event: 'clear', streamSid: this.streamSid }));
     this.tts.send({ cancel: true, context_id: ctx.id });
     const heardShare = ctx.sent ? Math.min(1, ctx.played / ctx.sent) : 0;
-    const heard = ctx.text.slice(0, Math.round(ctx.text.length * heardShare)).replace(/\s+\S*$/, '').trim();
+    const words = spokenText(ctx.text); // measure what was heard on the words only, not the voice tags
+    const heard = words.slice(0, Math.round(words.length * heardShare)).replace(/\s+\S*$/, '').trim();
     // '…' = they heard none of it (an empty string would leave the full reply in Claude's history).
     this.toSession({ type: 'interrupt', utteranceUntilInterrupt: heard || '…' });
   }

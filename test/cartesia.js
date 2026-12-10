@@ -259,6 +259,32 @@ function twilioStream(callSid, params, { echoMarks = true } = {}) {
   assert.equal(t4.text, 'Oh hey, Ana! (laughs) Okay, I already like you.'); ok('call log shows the words without tags');
   assert.ok(sent4.length >= 1);
 
+  console.log('Cartesia voice — never hangs up in silence');
+  aiScript = [
+    { text: 'Hey, this is Paige, how is it going?' },                              // opens the call (no greeting on this line)
+    { text: '', tool: { name: 'end_call', input: { outcome: 'Done' } } },            // tries to hang up without a word
+    { text: 'Alright Ana, a locator will text you soon, bye!', tool: { name: 'end_call', input: { outcome: 'Done' } } },
+  ];
+  const inc5 = await hook('/twilio/voice/incoming', { From: '+17135550145', To: '+12545550199', CallSid: 'CAcart5' });
+  const callId5 = inc5.text.match(/name="callId" value="(\d+)"/)[1];
+  const before5 = cart.ttsReqs.length;
+  const rBefore = redirects.length;
+  const s5 = twilioStream('CAcart5', { key, callId: callId5, greet: '0' });
+  await s5.ready;
+  await until(() => cart.ttsReqs.slice(before5).some((r) => r.continue === false));
+  await sleep(150);
+  sttSay({ type: 'turn.end', transcript: 'Yep, that is right.' });
+  await until(() => redirects.length > rBefore, 6000);
+  const said5 = cart.ttsReqs.slice(before5).map((r) => r.transcript || '').join('');
+  assert.ok(said5.includes('bye')); ok('a silent end_call is bounced back until she says goodbye');
+  const nudge = aiRequests.filter((r) => r.stream).pop().messages.flatMap((m) => Array.isArray(m.content) ? m.content : []).find((b) => b.type === 'tool_result' && String(b.content).startsWith('Not hung up yet'));
+  assert.ok(nudge); ok('Claude is told why the hang-up was refused');
+
+  console.log('Cartesia voice — transcript stays clean when cut off');
+  const { spoken } = require('../src/ai/agent');
+  assert.equal(spoken('<emotion value="happy"/>Oh nice, <emotion'), 'Oh nice,'); ok('half-written tags are dropped from the call log');
+  assert.equal(spoken('Two dogs? [laugh'), 'Two dogs?'); ok('half-written laughs are dropped too');
+
   console.log('Cartesia voice — helpers');
   const { linearToMulaw, cartesiaVoiceFor } = require('../src/ai/cartesia-bridge');
   assert.equal(linearToMulaw(0), 0xff); assert.equal(linearToMulaw(32767), 0x80); assert.equal(linearToMulaw(-32768), 0x00); ok('mu-law encoder matches G.711');
