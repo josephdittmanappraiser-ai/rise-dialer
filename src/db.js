@@ -205,6 +205,13 @@ addColumn('phone_numbers', 'ring_first', 'TEXT');
 // A tracking number can forward to a teammate's cell, so its calls are logged under them.
 addColumn('phone_numbers', 'forward_user_id', 'INTEGER REFERENCES users(id) ON DELETE SET NULL');
 
+// New-lead alerts and auto-reply texts (see src/leads.js).
+addColumn('phone_numbers', 'lead_alerts', 'INTEGER NOT NULL DEFAULT 1');      // text an alert when a new lead calls/texts
+addColumn('phone_numbers', 'lead_alert_to', "TEXT NOT NULL DEFAULT '[]'");    // phones to alert; empty = admins' cells
+addColumn('phone_numbers', 'auto_reply', 'INTEGER NOT NULL DEFAULT 0');       // text new leads back once
+addColumn('phone_numbers', 'auto_reply_text', 'TEXT');
+addColumn('calls', 'new_lead', 'INTEGER NOT NULL DEFAULT 0');              // first-ever call from this phone
+
 // Team calls ring people's cell phones, not just the app. Turned on once for every
 // existing number (each number can still switch it off); new numbers start with it on.
 if (!db.prepare("SELECT 1 FROM settings WHERE key = 'ring_cells_default_v1'").get()) {

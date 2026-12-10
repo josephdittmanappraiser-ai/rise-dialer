@@ -19,6 +19,8 @@ Your own JustCall-style phone system, built on Twilio, with Claude running the A
 - **Calling safeguards.** Anyone who asks not to be called goes on a do-not-call list, and AI calls to them are refused. Outbound AI calls are only placed between 8 AM and 9 PM Central (change with `AI_CALL_HOURS`, e.g. `9-20`).
 - **AI answers when nobody picks up.** Per number: if nobody answers in about 30 seconds, an AI agent (the Receptionist unless you pick another) answers instead of voicemail. It takes a message, transfers, or texts the caller. On forwarding numbers the person answering must press 1 while this is on, so their cell's voicemail can't take the call before the AI.
 - **Voicemail.** It's recorded and transcribed, and you get a Slack alert if you turn that on.
+- **New-lead alerts.** The first time a new lead (a phone that has never called or texted you, and isn't a saved contact or teammate) calls or texts a number, you get a text alert on your cell, and a Slack post if Slack is set up. On for every number by default; it goes to every admin's cell unless you list other phones. Repeat calls and texts from the same person don't alert again.
+- **Auto-reply to new leads.** Per number, write a message and turn it on: each new lead gets it once, right after their first text, or when their first call ends without anyone picking up (missed, voicemail or the AI answered). Callers someone talked to don't get it. It shows in the shared inbox as sent by "Auto-reply". Nobody whose first text is STOP gets it, and neither does anyone on the do-not-call list. Set both under Admin → Phone numbers → Edit, or ask Claude (*"auto-reply to new leads on the High Risers number with …"*).
 - **Tracking / forwarding numbers (like CallRail).** Set any number to *Forward to another phone*. Every call rings that phone (a cell, an office line), and the app still records it, transcribes both sides live, writes a Claude summary, and saves it in Calls under a tracking source such as "Google Ads" or "Yard sign". Options: the person answering hears where the call came from, they can be required to press 1 (so a cell's voicemail can't grab the call; missed calls go to Rise Dialer voicemail or the AI backup), and callers can hear "This call may be recorded" first.
 - **Claude connector (MCP).** Add one link in Claude and you can say things like *"text Maria that the award is signed"*, *"have the AI call these 5 insureds about unsigned iink requests"*, *"what did the AI calls today say?"* or *"ring my cell and connect me to Jacob"*.
 
@@ -97,13 +99,14 @@ Click your status in the bottom-left corner to switch between Available and Away
 ## Local testing
 ```
 npm install
-npm test        # 161 end-to-end checks with a fake Twilio + fake Claude
+npm test        # 185 end-to-end checks with a fake Twilio + fake Claude
 npm run demo    # dashboard with sample data at http://localhost:3333 (joseph@demo.com / password123)
 ```
 
 ## Files
 - `src/routes/twilio.js`: call and text webhooks (routing, voicemail, transfers)
 - `src/ai/agent.js`: the AI voice agent (prompt, tools, interruptions, summaries)
+- `src/leads.js`: new-lead alerts and auto-reply texts
 - `src/mcp.js`: the Claude connector tools
 - `src/routes/api.js`: the dashboard API
 - `public/`: the dashboard
