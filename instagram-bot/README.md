@@ -66,3 +66,18 @@ JustCall webhook: in JustCall → Settings → Webhooks, add the URL shown on th
 - **Import from Pipedrive (Settings).** Upload the Pipedrive deals CSV export. You get a preview first. Columns are matched automatically, missing stages are created, deals are merged by phone, and no texts are sent.
 - **Backups.** The database is copied every night, and the last 14 copies are kept on the volume. Railway also snapshots the volume on its own schedule. From Settings you can download a full backup or export deals and invoices as CSV at any time.
 - **Claude connector (MCP).** The link is shown on the Settings page. Add it in Claude as a custom connector to work the pipeline, text leads, send invoices and guest cards, search properties and edit Instagram keywords.
+
+## AI page (control center)
+
+The **AI** tab runs the AI side of the business in one place. It checks every 2 minutes and every time the page opens.
+
+- **Master switches** for the texting AI and the Instagram AI. Off means no AI replies go out; anyone who writes in gets flagged and Slack is told. Turning texting back on answers anyone still waiting from the last 24 hours.
+- **Flags**, each with one-tap actions:
+  - *Needs a person*: the AI handed off. Clears on its own when someone replies or the AI is turned back on.
+  - *Waiting on us*: a lead wrote in and nobody (person or AI) answered within the set minutes (default 60). Instagram chats show how long is left in Meta's 24-hour window. Slack gets one alert per wait.
+  - *Tours & guest cards*: tour not confirmed with the property, guest card not sent (and why), tour time already passed. A new tour time needs confirming again.
+  - *AI mistakes*: every AI message is checked. Prices and specials must match what the property list returned for that reply; cash back must read “up to $500, depending on the place they pick”; no claiming to be a person; no “your tour is confirmed”; no long messages or markdown; no prices on Instagram. Serious ones alert Slack.
+- **AI on/off per lead**, a list of every lead with the AI paused, and a search to pause one.
+- **How the AI is doing**: replies, median reply time, hand-off rate, Instagram numbers captured, tours booked by the AI, mistakes per 100 replies, cost (from real token use × the prices on the page), a daily chart and the lead funnel.
+
+The Claude connector has `ai_flags`, `resolve_ai_flag` and `set_ai_switch` for the same things.

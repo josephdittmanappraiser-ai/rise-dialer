@@ -8,7 +8,7 @@ const now = () => new Date().toISOString();
 const DEAL_FIELDS = [
   'name', 'phone', 'email', 'source', 'owner', 'move_date', 'budget', 'bedrooms', 'area', 'notes',
   'property_name', 'property_email', 'tour_at', 'unit_number', 'rent', 'commission_rate', 'move_in_date',
-  'invoice_number', 'invoice_amount', 'invoice_sent_at', 'paid_at', 'collections_at', 'ai_on', 'do_not_text', 'lost_reason',
+  'invoice_number', 'invoice_amount', 'invoice_sent_at', 'paid_at', 'collections_at', 'ai_on', 'do_not_text', 'lost_reason', 'tour_confirmed_at',
 ];
 const OPT_OUT = /^\s*(stop|stopall|unsubscribe|cancel|end|quit|opt out|optout)\s*[.!]*\s*$/i;
 
@@ -122,6 +122,8 @@ function updateDeal(id, fields, { onlyEmpty = false } = {}) {
   if (!d) throw new Error('Deal not found');
   const c = clean(fields);
   if (onlyEmpty) for (const k of Object.keys(c)) if (d[k] !== null && d[k] !== '' && k !== 'notes') delete c[k];
+  // A new tour time needs confirming with the property again.
+  if (c.tour_at !== undefined && c.tour_at !== d.tour_at && c.tour_confirmed_at === undefined) c.tour_confirmed_at = null;
   if (c.notes && onlyEmpty && d.notes && !d.notes.includes(c.notes)) c.notes = `${d.notes}; ${c.notes}`;
   const keys = Object.keys(c);
   if (keys.length) run(`UPDATE deals SET ${keys.map((k) => `${k} = ?`).join(', ')}, updated_at = ? WHERE id = ?`, ...keys.map((k) => c[k]), now(), id);

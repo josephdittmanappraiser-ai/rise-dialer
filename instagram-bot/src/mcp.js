@@ -11,6 +11,7 @@ const inv = require('./invoices');
 const airtable = require('./airtable');
 const bot = require('./bot');
 const jc = require('./justcall');
+const aiControl = require('./ai-control');
 
 const ok = (data) => ({ content: [{ type: 'text', text: typeof data === 'string' ? data : JSON.stringify(data, null, 2) }] });
 const fail = (e) => ({ isError: true, content: [{ type: 'text', text: `Error: ${e.message || e}` }] });
@@ -244,6 +245,37 @@ function buildServer() {
     else b.id = Number(run('INSERT INTO rules (name, keywords, on_comments, on_dms, comment_replies, dm_text, ai_context, active) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', ...f).lastInsertRowid);
     return bot.ruleRow(get('SELECT * FROM rules WHERE id = ?', b.id));
   }));
+
+  server.registerTool('ai_flags', {
+    title: 'AI flags',
+    description: 'Open flags from the AI page: leads that need a person, leads waiting on us too long, tours not confirmed or guest cards not sent, and AI messages that broke the rules (made-up prices or specials, wrong cash-back wording, said it was a person, too long). Also the master switch state and AI stats for the last N days.',
+    inputSchema: { days: z.number().optional().describe('Stats window in days (default 7)') }, annotations: { readOnlyHint: true },
+  }, safe(async ({ days }) => {
+    await aiControl.scan({ mailReady: require('./mailer').isConfigured(), autoGuestCard: inv.company().auto_guest_card === '1' });
+    const flags = aiControl.openFlags();
+    return {
+      switches: aiControl.switches(), counts: aiControl.counts(flags),
+      flags: flags.map((f) => ({ id: f.id, group: f.group, severity: f.severity, channel: f.channel, title: f.title, detail: f.detail, quote: f.quote, who: f.who, deal_id: f.deal_id, conversation_id: f.conversation_id, created_at: f.created_at })),
+      stats: aiControl.stats(days || 7),
+    };
+  }));
+
+  server.registerTool('resolve_ai_flag', {
+    title: 'Resolve an AI flag',
+    description: 'Mark a flag from ai_flags as handled. For a tour flag, confirmed_tour: true also records that the tour was confirmed with the property.',
+    inputSchema: { id: z.number(), confirmed_tour: z.boolean().optional() },
+  }, safe(({ id, confirmed_tour }) => {
+    const f = get('SELECT * FROM ai_flags WHERE id = ?', id);
+    if (!f) throw new Error('Flag not found');
+    if (confirmed_tour && f.deal_id) crm.updateDeal(f.deal_id, { tour_confirmed_at: new Date().toISOString() });
+    return aiControl.resolveFlag(id, confirmed_tour ? 'Claude: tour confirmed' : 'Claude');
+  }));
+
+  server.registerTool('set_ai_switch', {
+    title: 'AI master switch',
+    description: 'Turn the texting AI or the Instagram AI on or off for everyone. While off, no AI replies go out and waiting leads get flagged for a person.',
+    inputSchema: { channel: z.enum(['text', 'instagram']), on: z.boolean() },
+  }, safe(({ channel, on }) => aiControl.setSwitch(channel, on)));
 
   return server;
 }

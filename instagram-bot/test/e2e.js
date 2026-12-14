@@ -608,6 +608,149 @@ function mock(handler) {
   assert.ok(parts.length === 3 && parts.every((p) => p.length <= 1000));
   console.log('✓ long message splitting');
 
+
+  // ===================== AI control page =====================
+  const aiControl = require('../src/ai-control');
+  const dbm = require('../src/db');
+  const rules = (text, o) => aiControl.checkReply(text, o).map((p) => p.rule);
+  assert.deepEqual(rules('Plus cash back up to $500, depending on the place you pick.'), []);
+  assert.deepEqual(rules('Often 2–3 months free plus cash back up to $500, depending on the place you pick 🙌'), []);
+  assert.ok(rules('You get $500 cash back!').includes('cash_fixed'));
+  assert.ok(rules('And $300 cash back when you move').includes('cash_amount'));
+  assert.ok(rules('Cash back up to $500 too!').includes('cash_wording'));
+  const lk = ['Name: Parkside Residences\nPrice 1BR: 1450\nSpecial: 2 months free'];
+  assert.deepEqual(rules('Parkside Residences is $1,450 with 2 months free', { lookups: lk }), []);
+  assert.ok(rules('Parkside Residences is $1,550', { lookups: lk }).includes('price_not_listed'));
+  assert.ok(rules('Parkside is $1,450', {}).includes('price_unchecked'));
+  assert.ok(rules('Parkside has 6 weeks free', { lookups: lk }).includes('special_not_listed'));
+  assert.deepEqual(rules('Anything under your $1,400 budget?', { context: 'budget is about 1400' }), []);
+  assert.ok(rules('I’m a real person, not a bot!').includes('human_claim'));
+  assert.ok(rules('That unit is $1,450', { channel: 'instagram' }).includes('ig_price'));
+  assert.ok(rules('**Parkside** is great').includes('formatting'));
+  assert.ok(rules('Your tour is confirmed for Saturday!').includes('tour_confirmed'));
+  assert.ok(rules('One. Two. Three. Four. Five. Six.').includes('too_long'));
+  assert.equal(new Date(aiControl.parseTourAt('Mon Dec 1 2025, 2 PM')).toISOString(), '2025-12-01T20:00:00.000Z');
+  assert.equal(aiControl.parseTourAt('whenever works'), null);
+  console.log('✓ AI mistake checks (offer wording, prices and specials vs the property list, claims, length)');
+
+  // Earlier flows already raised flags: the unchecked "6 weeks free" and Maria's hand-off.
+  let ov = await get('/ai/overview?days=7');
+  assert.ok(ov.flags.some((f) => f.kind === 'mistake' && f.rule === 'special_unchecked' && f.deal_id === mariaDeal.id));
+  assert.ok(dbm.get("SELECT 1 FROM ai_flags WHERE kind = 'needs_person' AND deal_id = ?", mariaDeal.id));
+  assert.ok(dbm.get("SELECT 1 FROM ai_flags WHERE kind = 'needs_person' AND channel = 'instagram'"), 'Instagram hand-off flagged');
+
+  // Master switch off: no AI reply, Slack told, the lead gets flagged once it waits too long.
+  r = await post('/ai/switch', { channel: 'text', on: false });
+  assert.equal((await r.json()).text, false);
+  const smsBefore = smsCalls.length;
+  await jhook(sms('sms.received', 9101, '2815550199', 'hi do you have 2 beds in the heights', 'Incoming'));
+  await wait(250);
+  assert.equal(smsCalls.length, smsBefore, 'no AI reply while switched off');
+  assert.ok(calls.find((c) => c.host === 'slack' && /texting AI is switched off/.test(c.body.text)));
+  const kDeal = crm.openDealByPhone('+12815550199');
+  dbm.run('UPDATE deals SET last_inbound_at = ? WHERE id = ?', new Date(Date.now() - 2 * 3600e3).toISOString(), kDeal.id);
+  ov = await get('/ai/overview?days=7');
+  const wf = ov.flags.find((f) => f.kind === 'waiting' && f.deal_id === kDeal.id);
+  assert.ok(wf, 'waiting flag');
+  assert.match(wf.detail, /switched off/);
+  assert.ok(calls.find((c) => c.host === 'slack' && /Waiting on us/.test(c.body.text)));
+  ov = await get('/ai/overview?days=7');
+  assert.equal(ov.flags.filter((f) => f.kind === 'waiting' && f.deal_id === kDeal.id).length, 1, 'one flag per wait');
+  await post('/ai/switch', { channel: 'text', on: true });
+  await wait(300);
+  assert.equal(smsCalls.length, smsBefore + 1, 'switching back on answers the waiting lead');
+  ov = await get('/ai/overview?days=7');
+  assert.ok(!ov.flags.some((f) => f.kind === 'waiting' && f.deal_id === kDeal.id), 'waiting flag clears once answered');
+  console.log('✓ master switch: off holds AI replies and flags waiting leads; on answers them');
+
+  // Instagram switch
+  await post('/ai/switch', { channel: 'instagram', on: false });
+  const igBefore = aiCalls.length;
+  await hook(dm('9555', 'm-ai-1', 'hello is this available'), { pause: 300 });
+  assert.equal(aiCalls.length, igBefore, 'no Instagram AI reply while switched off');
+  await post('/ai/switch', { channel: 'instagram', on: true });
+  console.log('✓ Instagram master switch');
+
+  // Per-lead AI on/off
+  await post(`/ai/deals/${kDeal.id}/ai`, { on: false });
+  assert.equal(crm.dealById(kDeal.id).ai_on, 0);
+  ov = await get('/ai/overview');
+  assert.ok(ov.paused.deals.some((d) => d.id === kDeal.id));
+  await post(`/ai/deals/${kDeal.id}/ai`, { on: true });
+  assert.equal(crm.dealById(kDeal.id).ai_on, 1);
+  console.log('✓ AI on/off per lead');
+
+  // Tours: confirm with the property, guest card, tour time passed
+  crm.updateDeal(kDeal.id, { property_name: 'Parkside Residences', tour_at: 'Mon Dec 1 2025, 2 PM' });
+  crm.moveStage(kDeal.id, crm.stageByName('Tour scheduled').id, { by: 'AI', sendAutoText: false });
+  ov = await get('/ai/overview');
+  const tf = ov.flags.find((f) => f.kind === 'tour' && f.deal_id === kDeal.id);
+  const gf = ov.flags.find((f) => f.kind === 'guest_card' && f.deal_id === kDeal.id);
+  assert.ok(tf && gf && ov.flags.find((f) => f.kind === 'tour_passed' && f.deal_id === kDeal.id));
+  assert.match(gf.detail, /No property email/);
+  r = await post(`/ai/flags/${tf.id}/resolve`, { action: 'confirm_tour' });
+  assert.equal(r.status, 200);
+  assert.ok(crm.dealById(kDeal.id).tour_confirmed_at);
+  r = await post(`/ai/flags/${gf.id}/resolve`, { action: 'guest_card', to: 'leasing@parkside.example' });
+  assert.equal(r.status, 200);
+  assert.ok(mails.find((m) => m.to === 'leasing@parkside.example'));
+  ov = await get('/ai/overview');
+  assert.ok(!ov.flags.some((f) => (f.kind === 'tour' || f.kind === 'guest_card') && f.deal_id === kDeal.id));
+  crm.updateDeal(kDeal.id, { tour_at: 'Sat Dec 19 2099, 11 AM' });
+  assert.equal(crm.dealById(kDeal.id).tour_confirmed_at, null, 'a new tour time needs confirming again');
+  ov = await get('/ai/overview');
+  assert.ok(ov.flags.some((f) => f.kind === 'tour' && f.deal_id === kDeal.id));
+  assert.ok(!ov.flags.some((f) => f.kind === 'tour_passed' && f.deal_id === kDeal.id), 'tour-passed clears for a future time');
+  console.log('✓ tour and guest card flags');
+
+  // Hand-off is flagged and clears when the team replies
+  await jhook(sms('sms.received', 9102, '2815550199', 'can we tour friday instead', 'Incoming'));
+  await wait(300);
+  const hf = dbm.get("SELECT * FROM ai_flags WHERE kind = 'needs_person' AND deal_id = ? AND resolved_at IS NULL", kDeal.id);
+  assert.ok(hf, 'hand-off flag');
+  await wait(5);
+  await post(`/deals/${kDeal.id}/text`, { text: 'Hey! Lindsay here, Friday works.' });
+  await post('/ai/scan');
+  assert.match(dbm.get('SELECT resolved_by FROM ai_flags WHERE id = ?', hf.id).resolved_by, /team replied/);
+  console.log('✓ hand-offs are flagged and clear when the team replies');
+
+  // AI replies are checked against the property list it looked at
+  const origGen = smsAi.generate;
+  smsAi.generate = async () => ({ text: 'Parkside Residences is $1,999 with 2 months free, and you get $500 cash back!', actions: [], lookups: lk });
+  await post(`/ai/deals/${kDeal.id}/ai`, { on: true });
+  await jhook(sms('sms.received', 9103, '2815550199', 'how much is parkside', 'Incoming'));
+  await wait(300);
+  smsAi.generate = origGen;
+  const mrules = dbm.all("SELECT rule FROM ai_flags WHERE kind = 'mistake' AND deal_id = ?", kDeal.id).map((x) => x.rule);
+  assert.ok(mrules.includes('price_not_listed') && mrules.includes('cash_fixed'));
+  assert.ok(!mrules.includes('special_not_listed'), '2 months free is in the list');
+  assert.ok(calls.find((c) => c.host === 'slack' && /AI mistake/.test(c.body.text) && /\$1,999/.test(c.body.text)));
+  const mfl = dbm.get("SELECT id FROM ai_flags WHERE kind = 'mistake' AND rule = 'price_not_listed' AND deal_id = ?", kDeal.id);
+  r = await post(`/ai/flags/${mfl.id}/resolve`, { action: 'fine' });
+  assert.match((await r.json()).resolved_by, /looks fine/);
+  console.log('✓ AI messages are checked against the rules and the property list');
+
+  // Stats and cost
+  aiControl.recordUsage('text', 'claude-haiku-5-5', { input_tokens: 1000000, output_tokens: 1000000 });
+  ov = await get('/ai/overview?days=7');
+  assert.ok(ov.stats.text.replies >= 3);
+  assert.ok(ov.stats.text.median_reply_seconds !== null);
+  assert.equal(ov.stats.cost.total, 0.6);
+  assert.equal(ov.stats.series.length, 7);
+  assert.ok(ov.stats.funnel[0].count >= 1);
+  assert.ok(ov.stats.mistakes.total >= 3);
+  await post('/ai/settings', { waiting_minutes: 30, prices: { 'claude-haiku-5-5': { input: 1, output: 1 } } }, 'PUT');
+  ov = await get('/ai/overview?days=1');
+  assert.equal(ov.stats.cost.total, 2);
+  assert.equal(ov.settings.waiting_minutes, 30);
+  const af = await rpc('tools/call', { name: 'ai_flags', arguments: { days: 7 } }, 70);
+  const afj = JSON.parse(af.result.content[0].text);
+  assert.ok(afj.counts && Array.isArray(afj.flags) && afj.switches.text === true);
+  const sw = await rpc('tools/call', { name: 'set_ai_switch', arguments: { channel: 'instagram', on: false } }, 71);
+  assert.equal(JSON.parse(sw.result.content[0].text).instagram, false);
+  await post('/ai/switch', { channel: 'instagram', on: true });
+  console.log('✓ AI stats, cost and Claude connector tools');
+
   console.log('\nAll tests passed');
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

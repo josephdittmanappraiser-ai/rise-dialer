@@ -15,6 +15,7 @@ const inv = require('./invoices');
 const mailer = require('./mailer');
 const importer = require('./importer');
 const backup = require('./backup');
+const aiControl = require('./ai-control');
 
 const randomToken = (n = 24) => crypto.randomBytes(n).toString('base64url');
 if (!getSetting('verify_token')) setSetting('verify_token', config.instagram.verifyToken || randomToken(18));
@@ -27,7 +28,14 @@ if (config.instagram.accessToken && !getSetting('ig_token') && !getSetting('ig_u
 
 crm.seedStages();
 crm.setNotifier(bot.notifySlack);
-crm.setInboundHandler((dealId) => smsAi.scheduleReply(dealId, bot.notifySlack));
+aiControl.setNotifier(bot.notifySlack);
+crm.setInboundHandler((dealId) => {
+  if (aiControl.switches().text) return smsAi.scheduleReply(dealId, bot.notifySlack);
+  // Texting AI is switched off on the AI page: a person has to answer.
+  const d = crm.dealById(dealId);
+  const t = get("SELECT body FROM texts WHERE deal_id = ? AND direction = 'in' ORDER BY id DESC LIMIT 1", dealId);
+  bot.notifySlack(`:speech_balloon: Text from ${d.name || d.phone} (texting AI is switched off): "${String((t && t.body) || '').slice(0, 140)}" ${config.publicUrl}/#d${dealId}`);
+});
 if (config.justcall.webhookToken) setSetting('justcall_webhook_token', config.justcall.webhookToken);
 if (!getSetting('justcall_webhook_token')) setSetting('justcall_webhook_token', randomToken(18));
 if (process.env.MCP_TOKEN) setSetting('mcp_token', process.env.MCP_TOKEN);
@@ -392,6 +400,90 @@ api.get('/airtable/search', async (req, res) => {
   catch (e) { res.status(400).json({ error: e.message }); }
 });
 
+// ---- AI control center --------------------------------------------------------
+const runScan = () => aiControl.scan({ mailReady: mailer.isConfigured(), autoGuestCard: inv.company().auto_guest_card === '1' });
+api.get('/ai/overview', async (req, res) => {
+  try { await runScan(); } catch (e) { console.warn('[ai-scan]', e.message); }
+  const flags = aiControl.openFlags();
+  res.json({
+    switches: aiControl.switches(),
+    health: {
+      claude: ai.isConfigured(), justcall: jc.isConfigured(), airtable: airtable.isConfigured(), instagram: ig.isConnected(),
+      slack: Boolean(config.slackWebhookUrl), email: mailer.isConfigured(),
+      last_text_webhook_at: getSetting('last_justcall_webhook_at'), last_instagram_webhook_at: getSetting('last_webhook_at'),
+    },
+    counts: aiControl.counts(flags),
+    flags,
+    resolved: aiControl.recentlyResolved(20),
+    paused: {
+      deals: all(`SELECT d.id, d.name, d.phone, d.updated_at, d.last_inbound_at, d.last_outbound_at, s.name AS stage FROM deals d LEFT JOIN stages s ON s.id = d.stage_id
+        WHERE d.status = 'open' AND d.ai_on = 0 AND d.do_not_text = 0 ORDER BY d.updated_at DESC LIMIT 200`),
+      chats: all("SELECT id, username, name, last_inbound_at, last_outbound_at FROM conversations WHERE mode = 'human' ORDER BY COALESCE(last_inbound_at, created_at) DESC LIMIT 100"),
+    },
+    active_leads: get("SELECT COUNT(*) AS n FROM deals WHERE status = 'open' AND ai_on = 1 AND do_not_text = 0").n,
+    stats: aiControl.stats(req.query.days),
+    settings: aiControl.settings(),
+    last_scan_at: getSetting('ai_last_scan_at'),
+  });
+});
+api.post('/ai/switch', (req, res) => {
+  const b = req.body || {};
+  try {
+    const sw = aiControl.setSwitch(String(b.channel), Boolean(b.on));
+    // Turning texting back on: the AI answers anyone who texted in the last day and is still waiting.
+    if (b.channel === 'text' && b.on) {
+      const since = new Date(Date.now() - 24 * 3600e3).toISOString();
+      for (const d of all("SELECT id FROM deals WHERE status = 'open' AND ai_on = 1 AND do_not_text = 0 AND last_inbound_at > ? AND last_inbound_at > COALESCE(last_outbound_at, '')", since)) {
+        smsAi.scheduleReply(d.id, bot.notifySlack);
+      }
+    }
+    res.json(sw);
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+api.put('/ai/settings', (req, res) => res.json(aiControl.saveSettings(req.body || {})));
+api.post('/ai/scan', async (req, res) => { try { res.json(await runScan()); } catch (e) { res.status(500).json({ error: e.message }); } });
+// Turn the AI on or off for one lead (text deal or Instagram chat).
+function setLeadAi({ dealId, conversationId, on }) {
+  if (dealId) {
+    const d = crm.dealById(dealId);
+    if (!d) throw new Error('Deal not found');
+    run('UPDATE deals SET ai_on = ?, updated_at = ? WHERE id = ?', on ? 1 : 0, new Date().toISOString(), dealId);
+    crm.activity(dealId, 'system', on ? 'AI turned back on (AI page)' : 'AI paused (AI page)');
+    // If they're still waiting on an answer, let the AI pick it up now.
+    if (on && aiControl.switches().text && d.status === 'open' && d.last_inbound_at && d.last_inbound_at > (d.last_outbound_at || '')) smsAi.scheduleReply(dealId, bot.notifySlack);
+  }
+  if (conversationId) run('UPDATE conversations SET mode = ? WHERE id = ?', on ? 'bot' : 'human', conversationId);
+}
+api.post('/ai/deals/:id/ai', (req, res) => {
+  try { setLeadAi({ dealId: Number(req.params.id), on: Boolean((req.body || {}).on) }); res.json({ ok: true }); }
+  catch (e) { res.status(400).json({ error: e.message }); }
+});
+api.post('/ai/conversations/:id/ai', (req, res) => {
+  try { setLeadAi({ conversationId: Number(req.params.id), on: Boolean((req.body || {}).on) }); res.json({ ok: true }); }
+  catch (e) { res.status(400).json({ error: e.message }); }
+});
+// Resolve a flag. action: done | ai_on | confirm_tour | guest_card | toured
+api.post('/ai/flags/:id/resolve', async (req, res) => {
+  const f = get('SELECT * FROM ai_flags WHERE id = ?', Number(req.params.id));
+  if (!f) return res.status(404).json({ error: 'Flag not found' });
+  const action = String((req.body || {}).action || 'done');
+  try {
+    if (action === 'ai_on') setLeadAi({ dealId: f.deal_id, conversationId: f.conversation_id, on: true });
+    if (action === 'confirm_tour' && f.deal_id) {
+      crm.updateDeal(f.deal_id, { tour_confirmed_at: new Date().toISOString() });
+      crm.activity(f.deal_id, 'system', 'Tour confirmed with the property');
+    }
+    if (action === 'guest_card' && f.deal_id) await inv.sendGuestCard(f.deal_id, { to: (req.body || {}).to });
+    if (action === 'toured' && f.deal_id) {
+      const s = crm.stageByName('Toured');
+      if (!s) throw new Error('There is no "Toured" stage');
+      crm.moveStage(f.deal_id, s.id, { by: 'team', sendAutoText: true });
+    }
+    const label = { done: 'team', ai_on: 'team: AI turned back on', confirm_tour: 'team: tour confirmed', guest_card: 'team: guest card sent', toured: 'team: moved to Toured', fine: 'team: looks fine' }[action] || 'team';
+    res.json(aiControl.resolveFlag(f.id, label));
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+
 // ---- invoices, guest cards, import, backups, connector ------------------------
 api.get('/company', (req, res) => res.json({ ...inv.company(), email_ready: mailer.isConfigured(), mail_from: mailer.from() }));
 api.put('/company', (req, res) => res.json(inv.saveCompany(req.body || {})));
@@ -430,6 +522,7 @@ setInterval(() => bot.runFollowups().catch((e) => console.warn('[follow-up]', e.
 setInterval(async () => {
   try { crm.queueFollowups(); await crm.flushOutbox(); } catch (e) { console.warn('[crm]', e.message); }
 }, 60e3).unref();
+setInterval(() => runScan().catch((e) => console.warn('[ai-scan]', e.message)), 2 * 60e3).unref();
 setInterval(() => crm.checkCollections().catch((e) => console.warn('[collections]', e.message)), 6 * 3600e3).unref();
 setInterval(() => inv.runReminders(bot.notifySlack).catch((e) => console.warn('[invoices]', e.message)), 6 * 3600e3).unref();
 // Nightly database backup (14 kept on the volume).

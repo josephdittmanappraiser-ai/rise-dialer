@@ -5,6 +5,7 @@ const config = require('./config');
 const { all, get, run, getSetting } = require('./db');
 const crm = require('./crm');
 const airtable = require('./airtable');
+const aiControl = require('./ai-control');
 
 const DEFAULT_SMS_INSTRUCTIONS = `You are texting for Rise Apartments HTX, a free apartment locating service in Houston. Renters never pay us; the apartment communities do.
 
@@ -93,27 +94,31 @@ async function generate(dealId) {
 
   const convo = messages.slice();
   const actions = [];
+  const lookups = [];
   let text = '';
   for (let i = 0; i < 5; i++) {
     const res = await c.messages.create({ model: config.crm.smsModel, max_tokens: 700, system, tools: tools(), messages: convo });
+    aiControl.recordUsage('text', config.crm.smsModel, res.usage);
     text = res.content.filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim();
     const uses = res.content.filter((b) => b.type === 'tool_use');
     if (!uses.length || res.stop_reason !== 'tool_use') break;
     convo.push({ role: 'assistant', content: res.content });
     const results = [];
-    for (const u of uses) results.push({ type: 'tool_result', tool_use_id: u.id, content: await runTool(dealId, u, actions) });
+    for (const u of uses) results.push({ type: 'tool_result', tool_use_id: u.id, content: await runTool(dealId, u, actions, lookups) });
     convo.push({ role: 'user', content: results });
   }
-  return { text, actions };
+  return { text, actions, lookups };
 }
 
-async function runTool(dealId, u, actions) {
+async function runTool(dealId, u, actions, lookups = []) {
   const input = u.input || {};
   try {
     if (u.name === 'lookup_properties') {
       if (!airtable.isConfigured()) return 'Property list not connected.';
       const found = await airtable.search(input.query);
-      return found.length ? found.map((r, i) => `#${i + 1}\n${airtable.describe(r)}`).join('\n\n') : 'No matching properties found.';
+      const out = found.length ? found.map((r, i) => `#${i + 1}\n${airtable.describe(r)}`).join('\n\n') : 'No matching properties found.';
+      if (found.length) lookups.push(out);
+      return out;
     }
     if (u.name === 'save_details') { crm.updateDeal(dealId, input); actions.push({ type: 'save', input }); return 'Saved.'; }
     if (u.name === 'set_stage') {
@@ -144,17 +149,29 @@ function scheduleReply(dealId, notify) {
 async function reply(dealId, notify) {
   let d = crm.dealById(dealId);
   if (!d || !d.ai_on || d.status !== 'open' || d.do_not_text) return;
+  if (!aiControl.switches().text) return; // master switch off: the waiting-on-us flag picks it up
   const last = get('SELECT direction FROM texts WHERE deal_id = ? ORDER BY id DESC LIMIT 1', dealId);
   if (!last || last.direction !== 'in') return;
   const out = await module.exports.generate(dealId);
   d = crm.dealById(dealId);
-  if (!d.ai_on) return; // someone took over while Claude was writing
-  if (out.text) await crm.sendNow(dealId, out.text, 'AI');
+  if (!d.ai_on || !aiControl.switches().text) return; // someone took over (or switched the AI off) while Claude was writing
+  if (out.text) {
+    await crm.sendNow(dealId, out.text, 'AI');
+    const sent = get("SELECT id FROM texts WHERE deal_id = ? AND sent_by = 'AI' ORDER BY id DESC LIMIT 1", dealId);
+    const context = [
+      ...all("SELECT body FROM texts WHERE deal_id = ? AND direction = 'in' ORDER BY id DESC LIMIT 15", dealId).map((x) => x.body),
+      d.budget, d.notes,
+    ].filter(Boolean).join('\n');
+    try {
+      await aiControl.reviewReply({ channel: 'text', dealId, messageId: sent && sent.id, text: out.text, lookups: out.lookups, context, who: d.name || d.phone });
+    } catch (e) { console.warn('[ai-review]', e.message); }
+  }
   for (const a of out.actions || []) {
     if (a.type === 'stage') crm.activity(dealId, 'system', `AI moved deal to ${a.stage}`);
     if (a.type === 'handoff') {
       run('UPDATE deals SET ai_on = 0 WHERE id = ?', dealId);
       crm.activity(dealId, 'system', `AI handed off: ${a.reason}`);
+      aiControl.flagHandoff({ channel: 'text', dealId, reason: a.reason });
       await notify(`:raising_hand: *Locating lead needs a person:* ${d.name || d.phone}: ${a.reason}${d.property_name ? ` (${d.property_name}${d.tour_at ? `, ${d.tour_at}` : ''})` : ''} ${config.publicUrl}/#d${dealId}`);
     }
   }

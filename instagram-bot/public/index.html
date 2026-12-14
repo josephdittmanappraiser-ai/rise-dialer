@@ -22,6 +22,7 @@
       <strong id="brand">Rise Locating</strong>
       <nav>
         <a href="#pipeline" data-tab="pipeline">Pipeline</a>
+        <a href="#ai" data-tab="ai">AI</a>
         <a href="#invoices" data-tab="invoices">Invoices</a>
         <a href="#inbox" data-tab="inbox">Instagram</a>
         <a href="#keywords" data-tab="keywords">Keywords</a>
@@ -57,6 +58,26 @@
       </form>
       <div id="board" class="board"></div>
       <div id="dealList" class="tablewrap hidden"></div>
+    </section>
+
+    <section id="tab-ai" class="tab">
+      <div class="toolbar">
+        <h2>AI control</h2>
+        <div class="row">
+          <select id="aiDays" aria-label="Stats period"><option value="1">Today</option><option value="7" selected>Last 7 days</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option></select>
+          <button type="button" class="secondary" id="aiRefresh">↻ Refresh</button>
+        </div>
+      </div>
+      <div class="card" id="aiSwitches"></div>
+      <div class="chips" id="aiChips"></div>
+      <div id="aiFlags"></div>
+      <h2>How the AI is doing</h2>
+      <div class="kpis" id="aiKpis"></div>
+      <div class="card" id="aiChart"></div>
+      <div class="aitwo"><div class="card" id="aiFunnel"></div><div class="card" id="aiMistakeRules"></div></div>
+      <h2>AI on or off per lead</h2>
+      <div class="card" id="aiPaused"></div>
+      <details class="card"><summary><strong>Flag settings, AI prices, recently cleared</strong></summary><div id="aiSettings" style="margin-top:12px"></div></details>
     </section>
 
     <section id="tab-invoices" class="tab">
@@ -194,6 +215,7 @@
   </template>
 
   <script src="/crm.js"></script>
+  <script src="/ai.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

@@ -108,3 +108,72 @@ h3 { font-size: 15px; margin: 6px 0 10px; }
   .col { flex-basis: 82vw; }
 }
 .toolbar select { width: auto; margin: 0; }
+
+/* ---- AI control page ---- */
+.navcount { display: inline-block; min-width: 18px; padding: 0 5px; border-radius: 99px; background: #ececea; color: var(--muted); font-size: 11px; text-align: center; line-height: 18px; }
+.navcount.hot { background: var(--bad); color: #fff; }
+.switchrow { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.switchrow.off strong { color: var(--bad); }
+.toggle { position: relative; width: 52px; height: 30px; padding: 0; border-radius: 99px; background: #d6d6d2; flex: 0 0 auto; transition: background .15s; }
+.toggle span { position: absolute; top: 3px; left: 3px; width: 24px; height: 24px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.25); transition: left .15s; }
+.toggle.on { background: var(--ok); }
+.toggle.on span { left: 25px; }
+.healthrow { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 10px; font-size: 13px; }
+.health.ok { color: var(--ok); } .health.bad { color: var(--bad); }
+.chips { display: flex; gap: 8px; overflow-x: auto; padding: 4px 0 12px; }
+.chip { display: inline-flex; align-items: center; gap: 6px; background: #fff; color: var(--ink); border: 1px solid var(--line); border-radius: 99px; padding: 6px 12px; white-space: nowrap; }
+.chip span { background: #ececea; color: var(--muted); border-radius: 99px; padding: 0 7px; font-size: 12px; }
+.chip.on { background: var(--ink); color: #fff; border-color: var(--ink); }
+.chip.g-person span, .chip.g-mistakes span { background: var(--bad); color: #fff; }
+.chip.g-waiting span, .chip.g-tours span { background: var(--warn); color: #fff; }
+.flag { border-left: 4px solid var(--line); padding: 12px 14px; }
+.flag.sev-high { border-left-color: var(--bad); }
+.flag.sev-medium { border-left-color: var(--warn); }
+.flag.sev-low { border-left-color: #b9b9b4; }
+.fhead { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+.ftag { font-size: 11.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .03em; color: var(--muted); }
+.ftag.g-person, .ftag.g-mistakes { color: var(--bad); }
+.ftag.g-waiting, .ftag.g-tours { color: var(--warn); }
+.ftitle { margin-bottom: 4px; }
+.fdetail { color: var(--ink); font-size: 14px; }
+.flag blockquote { margin: 8px 0 0; padding: 8px 10px; background: #f6f6f4; border-radius: 8px; font-size: 13.5px; white-space: pre-wrap; color: #3a3a3d; }
+.factions { margin-top: 10px; gap: 8px; }
+.btnlink { padding: 8px 6px; color: var(--muted); }
+.empty { text-align: center; padding: 22px; }
+.kpis { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; margin-bottom: 14px; }
+.kpi { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
+.kpi .kval { font-size: 24px; font-weight: 650; margin: 2px 0; font-variant-numeric: tabular-nums; }
+.kpi.warnk .kval { color: var(--bad); }
+.chart { width: 100%; height: auto; display: block; margin-top: 8px; }
+.cbar { fill: var(--accent2); opacity: .8; }
+.cdot { fill: var(--bad); stroke: #fff; stroke-width: 1.5; }
+.cgrid { stroke: var(--line); }
+.clab { fill: var(--muted); font-size: 11px; }
+.lg { display: inline-block; width: 10px; height: 10px; vertical-align: -1px; margin-left: 8px; }
+.lg.bar { background: var(--accent2); opacity: .8; border-radius: 2px; }
+.lg.dot { background: var(--bad); border-radius: 50%; }
+.aitwo { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.frow { display: flex; align-items: center; gap: 10px; padding: 5px 0; font-size: 14px; }
+.frow span { flex: 0 0 120px; }
+.frow .fbar { flex: 1; height: 10px; background: #efefec; border-radius: 99px; overflow: hidden; }
+.frow .fbar i { display: block; height: 100%; background: var(--accent); border-radius: 99px; }
+.frow b { min-width: 28px; text-align: right; font-variant-numeric: tabular-nums; }
+#aiMistakeRules .frow span { flex: 1; }
+.plist { display: flex; flex-direction: column; }
+.prow { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid #f1f1ee; flex-wrap: wrap; }
+.prow a { color: inherit; }
+.prow .muted { flex: 1; }
+.prow button { padding: 6px 12px; }
+details summary { cursor: pointer; }
+#aiSettings td input { margin: 0; padding: 5px 8px; max-width: 120px; }
+@media (max-width: 760px) {
+  .aitwo { grid-template-columns: 1fr; }
+  .kpis { grid-template-columns: 1fr 1fr; }
+  .kpi .kval { font-size: 20px; }
+  .frow span { flex-basis: 96px; font-size: 13px; }
+  .toolbar { flex-wrap: wrap; gap: 8px; }
+}
+.fprobs { margin: 4px 0 0; padding-left: 18px; font-size: 14px; }
+.fprobs li { margin: 2px 0; }
+.fprobs li.sev-high::marker { color: var(--bad); }
+.fprobs li.sev-medium::marker { color: var(--warn); }

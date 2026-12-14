@@ -111,7 +111,7 @@ const CRM = (() => {
   // ---- deal page -------------------------------------------------------------
   const FIELDS = [
     ['Lead', [['name', 'Name'], ['phone', 'Cell phone'], ['email', 'Email'], ['move_date', 'Move date'], ['budget', 'Budget'], ['bedrooms', 'Beds'], ['area', 'Area'], ['source', 'Source'], ['owner', 'Owner']]],
-    ['Tour & property', [['property_name', 'Property'], ['property_email', 'Property email (guest card)'], ['tour_at', 'Tour']]],
+    ['Tour & property', [['property_name', 'Property'], ['property_email', 'Property email (guest card)'], ['tour_at', 'Tour'], ['tour_confirmed_at', 'Tour confirmed with property', 'date']]],
     ['Lease & commission', [['unit_number', 'Unit #'], ['move_in_date', 'Move-in date', 'date'], ['rent', 'Monthly rent', 'number'], ['commission_rate', 'Commission %', 'number']]],
     ['Invoice', [['invoice_number', 'Invoice #'], ['invoice_amount', 'Amount', 'number'], ['invoice_sent_at', 'Sent', 'date'], ['paid_at', 'Paid', 'date']]],
   ];

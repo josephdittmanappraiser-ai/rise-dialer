@@ -2,6 +2,7 @@
 const Anthropic = require('@anthropic-ai/sdk');
 const config = require('./config');
 const { getSetting } = require('./db');
+const aiControl = require('./ai-control');
 
 const DEFAULT_INSTRUCTIONS = `You are the Instagram DM assistant for Rise Apartments HTX, a free apartment locating service in Houston, Texas. Renters never pay us; the apartment communities do.
 
@@ -91,6 +92,7 @@ async function generate({ history, ruleContext, lead, username }) {
   const convo = messages.map((m) => ({ role: m.role, content: m.content }));
   for (let i = 0; i < 4; i++) {
     const res = await c.messages.create({ model: config.ai.model, max_tokens: 600, system, tools: TOOLS, messages: convo });
+    aiControl.recordUsage('instagram', config.ai.model, res.usage);
     text = res.content.filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim();
     const uses = res.content.filter((b) => b.type === 'tool_use');
     if (!uses.length || res.stop_reason !== 'tool_use') break;

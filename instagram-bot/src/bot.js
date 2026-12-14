@@ -5,6 +5,7 @@ const ig = require('./instagram');
 const ai = require('./ai');
 const pipedrive = require('./pipedrive');
 const crm = require('./crm');
+const aiControl = require('./ai-control');
 
 const WINDOW_MS = 24 * 3600e3;          // Instagram's messaging window after the person's last message
 const OPT_OUT = /^\s*(stop|unsubscribe|leave me alone|not interested|no thanks|remove me)\s*[.!]*\s*$/i;
@@ -164,16 +165,24 @@ function scheduleReply(convoId) {
 async function aiReply(convoId) {
   let convo = get('SELECT * FROM conversations WHERE id = ?', convoId);
   if (!convo || convo.mode !== 'bot' || !ai.isConfigured()) return;
+  if (!aiControl.switches().instagram) return; // master switch off: the waiting flag picks it up
   const history = all('SELECT direction, text FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 40', convoId).reverse();
   if (!history.length || history[history.length - 1].direction !== 'in') return; // already answered
   const rule = convo.rule_id ? ruleRow(get('SELECT * FROM rules WHERE id = ?', convo.rule_id)) : null;
   const out = await ai.generate({ history, ruleContext: rule && rule.ai_context, lead: leadFor(convoId), username: convo.username });
   await saveLead(convo, out.lead);
   convo = get('SELECT * FROM conversations WHERE id = ?', convoId);
-  if (convo.mode !== 'bot') return; // a teammate jumped in while Claude was thinking
-  if (out.text) await send(convo, out.text, 'bot');
+  if (convo.mode !== 'bot' || !aiControl.switches().instagram) return; // a teammate jumped in while Claude was thinking
+  if (out.text && await send(convo, out.text, 'bot')) {
+    const sent = get("SELECT id FROM messages WHERE conversation_id = ? AND sent_by = 'bot' ORDER BY id DESC LIMIT 1", convoId);
+    const context = history.filter((m) => m.direction === 'in').map((m) => m.text).join('\n');
+    try {
+      await aiControl.reviewReply({ channel: 'instagram', conversationId: convoId, messageId: sent && sent.id, text: out.text, context, who: convo.username ? `@${convo.username}` : convo.name });
+    } catch (e) { console.warn('[ai-review]', e.message); }
+  }
   if (out.handoff) {
     run("UPDATE conversations SET mode = 'human' WHERE id = ?", convoId);
+    aiControl.flagHandoff({ channel: 'instagram', conversationId: convoId, reason: out.handoff });
     const who = convo.username ? `@${convo.username}` : convo.ig_user_id;
     await notifySlack(`:raising_hand: *Instagram DM needs a person* ${who}: ${out.handoff}\n${config.publicUrl}/#c${convoId}`);
   }

@@ -39,8 +39,9 @@ function route() {
   if (/^d\d+$/.test(hash)) { dealId = Number(hash.slice(1)); hash = 'deal'; }
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('hidden', t.id !== `tab-${hash}`));
   document.querySelectorAll('nav a').forEach((a) => a.classList.toggle('active', a.dataset.tab === (hash === 'deal' ? 'pipeline' : hash)));
-  ({ pipeline: CRM.loadPipeline, deal: () => CRM.openDeal(dealId), stages: CRM.loadStages, invoices: CRM.loadInvoices, inbox: loadInbox, keywords: loadRules, leads: loadLeads, comments: loadComments, settings: () => { loadSettings(); CRM.loadCrmStatus(); CRM.loadAdmin(); } }[hash] || CRM.loadPipeline)();
+  ({ pipeline: CRM.loadPipeline, ai: AIPAGE.load, deal: () => CRM.openDeal(dealId), stages: CRM.loadStages, invoices: CRM.loadInvoices, inbox: loadInbox, keywords: loadRules, leads: loadLeads, comments: loadComments, settings: () => { loadSettings(); CRM.loadCrmStatus(); CRM.loadAdmin(); } }[hash] || CRM.loadPipeline)();
   checkBanner();
+  if (hash !== 'ai') AIPAGE.refreshBadge();
 }
 window.addEventListener('hashchange', route);
 
@@ -217,5 +218,7 @@ setInterval(() => {
   if (/^#(inbox|c\d+)$/.test(h)) loadInbox();
   else if (/^#d\d+$/.test(h)) CRM.refreshDeal();
   else if (h === '#pipeline') CRM.loadPipeline();
+  else if (h === '#ai' && !document.querySelector('#tab-ai details[open]')) AIPAGE.load();
 }, 10000);
+setInterval(() => { if (!$('#app').classList.contains('hidden') && location.hash !== '#ai') AIPAGE.refreshBadge(); }, 60000);
 api('/me').then((m) => (m.loggedIn ? showApp() : showLogin())).catch(showLogin);
