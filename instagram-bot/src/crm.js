@@ -14,6 +14,8 @@ const OPT_OUT = /^\s*(stop|stopall|unsubscribe|cancel|end|quit|opt out|optout)\s
 
 let notify = async () => {};
 const setNotifier = (fn) => { notify = fn; };
+let stageHook = async () => {};
+const setStageHook = (fn) => { stageHook = fn; };
 
 // ---- stages ----------------------------------------------------------------
 const DEFAULT_STAGES = [
@@ -154,6 +156,7 @@ function moveStage(dealId, stageId, { by = 'team', sendAutoText = true } = {}) {
   // Don't re-fire a stage's text if the deal was already in that stage before.
   run("DELETE FROM outbox WHERE deal_id = ? AND sent_at IS NULL AND sent_by = 'follow-up'", dealId);
   if (sendAutoText && s.auto_text) queueText(dealId, fill(s.auto_text, dealById(dealId)), 'automation');
+  Promise.resolve().then(() => stageHook(dealId, s)).catch((e) => activity(dealId, 'system', `Stage action failed: ${e.message}`));
   return dealById(dealId);
 }
 
@@ -236,7 +239,7 @@ async function checkCollections() {
   const cutoff = new Date(Date.now() - 182 * 86400e3).toISOString();
   const col = stageByName('Collections');
   let n = 0;
-  for (const d of all("SELECT * FROM deals WHERE invoice_sent_at IS NOT NULL AND invoice_sent_at < ? AND paid_at IS NULL AND collections_at IS NULL AND status != 'lost'", cutoff)) {
+  for (const d of all("SELECT * FROM deals WHERE invoice_sent_at IS NOT NULL AND invoice_sent_at < ? AND paid_at IS NULL AND collections_at IS NULL AND status != 'lost' AND NOT EXISTS (SELECT 1 FROM invoices i WHERE i.deal_id = deals.id)", cutoff)) {
     run('UPDATE deals SET collections_at = ? WHERE id = ?', now(), d.id);
     if (col) moveStage(d.id, col.id, { by: 'automation', sendAutoText: false });
     activity(d.id, 'system', 'Invoice unpaid 6 months: moved to Collections');
@@ -315,5 +318,5 @@ module.exports = {
   DEFAULT_STAGES, DEAL_FIELDS, seedStages, listStages, stageById, stageByName, firstStage, fill, nextSendTime,
   dealById, openDealByPhone, anyDealByPhone, createDeal, updateDeal, moveStage, setStatus, activity,
   logText, sendNow, queueText, flushOutbox, queueFollowups, checkCollections, handleJustCall, syncTexts,
-  setNotifier, setInboundHandler,
+  setNotifier, setInboundHandler, setStageHook,
 };

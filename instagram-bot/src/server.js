@@ -11,6 +11,10 @@ const crm = require('./crm');
 const smsAi = require('./sms-ai');
 const jc = require('./justcall');
 const airtable = require('./airtable');
+const inv = require('./invoices');
+const mailer = require('./mailer');
+const importer = require('./importer');
+const backup = require('./backup');
 
 const randomToken = (n = 24) => crypto.randomBytes(n).toString('base64url');
 if (!getSetting('verify_token')) setSetting('verify_token', config.instagram.verifyToken || randomToken(18));
@@ -26,6 +30,14 @@ crm.setNotifier(bot.notifySlack);
 crm.setInboundHandler((dealId) => smsAi.scheduleReply(dealId, bot.notifySlack));
 if (config.justcall.webhookToken) setSetting('justcall_webhook_token', config.justcall.webhookToken);
 if (!getSetting('justcall_webhook_token')) setSetting('justcall_webhook_token', randomToken(18));
+if (process.env.MCP_TOKEN) setSetting('mcp_token', process.env.MCP_TOKEN);
+if (!getSetting('mcp_token')) setSetting('mcp_token', randomToken(24));
+// Entering "Tour scheduled" emails the guest card to the property (when email is set up and the property's email is known).
+crm.setStageHook(async (dealId, stage) => {
+  if (!/tour scheduled/i.test(stage.name) || inv.company().auto_guest_card !== '1' || !mailer.isConfigured()) return;
+  const d = crm.dealById(dealId);
+  if (d && d.property_email && !d.guest_card_sent_at) await inv.sendGuestCard(dealId);
+});
 
 // Starter keyword workflows (edit or delete them on the Keywords page).
 if (!getSetting('seeded_rules_v1')) {
@@ -68,6 +80,16 @@ const app = express();
 app.set('trust proxy', true);
 app.disable('x-powered-by');
 app.get('/healthz', (req, res) => res.json({ ok: true }));
+// Claude's connector checks OAuth discovery paths first; this server uses a secret link instead.
+app.all(/^\/\.well-known\//, (req, res) => res.status(404).json({ error: 'not_found' }));
+app.all(/^\/(register|authorize|token|oauth)(\/|$)/, (req, res) => res.status(404).json({ error: 'not_found' }));
+app.use('/mcp', require('./mcp'));
+// Public invoice page (the link emailed to the property).
+app.get('/i/:token', (req, res) => {
+  const i = get('SELECT * FROM invoices WHERE public_token = ?', String(req.params.token));
+  if (!i || i.status === 'void') return res.status(404).send('Invoice not found');
+  res.type('html').send(inv.renderHtml(i));
+});
 
 // ---- Instagram webhook -----------------------------------------------------
 app.get('/webhook', (req, res) => {
@@ -370,6 +392,35 @@ api.get('/airtable/search', async (req, res) => {
   catch (e) { res.status(400).json({ error: e.message }); }
 });
 
+// ---- invoices, guest cards, import, backups, connector ------------------------
+api.get('/company', (req, res) => res.json({ ...inv.company(), email_ready: mailer.isConfigured(), mail_from: mailer.from() }));
+api.put('/company', (req, res) => res.json(inv.saveCompany(req.body || {})));
+api.get('/invoices', (req, res) => {
+  const st = String(req.query.status || 'unpaid');
+  const where = st === 'all' ? '' : st === 'unpaid' ? "WHERE i.status IN ('draft','sent','collections')" : 'WHERE i.status = ?';
+  res.json(all(`SELECT i.*, d.name AS deal_name FROM invoices i LEFT JOIN deals d ON d.id = i.deal_id ${where} ORDER BY i.id DESC LIMIT 1000`, ...(where.includes('?') ? [st] : []))
+    .map((i) => ({ ...i, view_url: inv.publicUrl(i) })));
+});
+api.post('/invoices', (req, res) => { try { const i = inv.createInvoice(req.body || {}); res.json({ ...i, view_url: inv.publicUrl(i) }); } catch (e) { res.status(400).json({ error: e.message }); } });
+api.put('/invoices/:id', (req, res) => { try { res.json(inv.updateInvoice(Number(req.params.id), req.body || {})); } catch (e) { res.status(400).json({ error: e.message }); } });
+api.post('/invoices/:id/send', async (req, res) => { try { res.json(await inv.sendInvoice(Number(req.params.id), { to: (req.body || {}).to })); } catch (e) { res.status(400).json({ error: e.message }); } });
+api.post('/invoices/:id/mark-sent', (req, res) => { try { res.json(inv.markSent(Number(req.params.id))); } catch (e) { res.status(400).json({ error: e.message }); } });
+api.post('/invoices/:id/paid', (req, res) => { try { res.json(inv.markPaid(Number(req.params.id), (req.body || {}).paid_date)); } catch (e) { res.status(400).json({ error: e.message }); } });
+api.get('/deals/:id/guest-card', (req, res) => { const d = crm.dealById(Number(req.params.id)); if (!d) return res.status(404).json({ error: 'Not found' }); res.json({ ...inv.guestCard(d), to: d.property_email, email_ready: mailer.isConfigured() }); });
+api.post('/deals/:id/guest-card', async (req, res) => { try { res.json(await inv.sendGuestCard(Number(req.params.id), { to: (req.body || {}).to })); } catch (e) { res.status(400).json({ error: e.message }); } });
+api.post('/import/pipedrive', express.text({ type: '*/*', limit: '25mb' }), (req, res) => {
+  try { res.json(importer.importCsv(typeof req.body === 'string' ? req.body : '', { dryRun: req.query.dry === '1' })); }
+  catch (e) { res.status(400).json({ error: e.message }); }
+});
+api.get('/backups', (req, res) => res.json({ last: getSetting('last_backup_at'), files: backup.list(), mcpUrl: `${config.publicUrl}/mcp/${getSetting('mcp_token')}` }));
+api.post('/backups', (req, res) => { try { backup.nightly(); res.json({ ok: true, files: backup.list() }); } catch (e) { res.status(500).json({ error: e.message }); } });
+api.get('/backups/download', (req, res) => {
+  const file = backup.snapshot(require('path').join(backup.dir(), 'download.db'));
+  res.download(file, `rise-locating-${new Date().toISOString().slice(0, 10)}.db`);
+});
+api.get('/export/deals.csv', (req, res) => { res.type('text/csv').attachment('deals.csv').send(backup.dealsCsv()); });
+api.get('/export/invoices.csv', (req, res) => { res.type('text/csv').attachment('invoices.csv').send(backup.invoicesCsv()); });
+
 app.use('/api', api);
 app.use(express.static(path.join(__dirname, '..', 'public'), { extensions: ['html'] }));
 app.get('*splat', (req, res) => res.sendFile(path.join(__dirname, '..', 'public', 'index.html')));
@@ -380,6 +431,12 @@ setInterval(async () => {
   try { crm.queueFollowups(); await crm.flushOutbox(); } catch (e) { console.warn('[crm]', e.message); }
 }, 60e3).unref();
 setInterval(() => crm.checkCollections().catch((e) => console.warn('[collections]', e.message)), 6 * 3600e3).unref();
+setInterval(() => inv.runReminders(bot.notifySlack).catch((e) => console.warn('[invoices]', e.message)), 6 * 3600e3).unref();
+// Nightly database backup (14 kept on the volume).
+setInterval(() => {
+  const last = Date.parse(getSetting('last_backup_at') || 0);
+  if (Date.now() - last > 23 * 3600e3) { try { backup.nightly(); console.log('[backup] saved'); } catch (e) { console.warn('[backup]', e.message); } }
+}, 30 * 60e3).unref();
 const refresh = () => ig.refreshTokenIfDue().then((r) => r && console.log('[instagram] Token refreshed')).catch((e) => console.warn('[instagram] Token refresh failed:', e.message));
 setInterval(refresh, 24 * 3600e3).unref();
 setTimeout(refresh, 60e3).unref();

@@ -166,3 +166,27 @@ CREATE TABLE IF NOT EXISTS activities (
 );
 CREATE INDEX IF NOT EXISTS idx_activities_deal ON activities(deal_id, id);
 `);
+
+// ---- invoices (apartment locating commissions; separate from the appraisal/PA invoice app) ----
+db.exec(`
+CREATE TABLE IF NOT EXISTS invoices (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  number TEXT NOT NULL UNIQUE,
+  deal_id INTEGER REFERENCES deals(id) ON DELETE SET NULL,
+  property_name TEXT, property_email TEXT, property_address TEXT,
+  tenant_name TEXT, unit_number TEXT, move_in_date TEXT,
+  rent REAL, commission_rate REAL, amount REAL NOT NULL DEFAULT 0,
+  issue_date TEXT, due_date TEXT,
+  status TEXT NOT NULL DEFAULT 'draft',        -- draft | sent | paid | collections | void
+  sent_at TEXT, paid_at TEXT, collections_at TEXT,
+  reminders_sent INTEGER NOT NULL DEFAULT 0, last_reminder_at TEXT,
+  notes TEXT,
+  public_token TEXT NOT NULL UNIQUE,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+`);
+{
+  const cols = db.prepare('PRAGMA table_info(deals)').all().map((c) => c.name);
+  if (!cols.includes('guest_card_sent_at')) db.exec('ALTER TABLE deals ADD COLUMN guest_card_sent_at TEXT');
+}

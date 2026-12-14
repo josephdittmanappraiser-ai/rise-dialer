@@ -58,3 +58,11 @@ A Pipedrive-style board for the locating business: stages, drag-and-drop, filter
 | `TEXT_HOURS`, `AI_SMS_MODEL`, `AUTO_CREATE_FROM_TEXT` | Optional |
 
 JustCall webhook: in JustCall → Settings → Webhooks, add the URL shown on the dashboard's Settings page for **SMS Received**, **SMS Sent** and **SMS Status Updated**.
+
+## Invoices, guest cards, import, backups, Claude connector
+- **Invoices (Invoices tab).** These are commission invoices billed to the property, kept separate from the appraisal/PA invoice app. Create one from a deal: the amount is rent × commission %, and the invoice includes the resident, unit and move-in date. Email it to the property; the email links to a printable invoice page. A reminder email goes out every 14 days while it's unpaid. If it's still unpaid 6 months after it was sent, it moves to **Collections** and Slack gets an alert. Marking it paid also marks the deal won. Company details, the invoice prefix and payment terms are on the Settings page.
+- **Guest cards.** Click "Guest card" on a deal, or it's emailed automatically when the deal moves to "Tour scheduled" and the property's email is filled in.
+- **Email** uses any SMTP account: `SMTP_HOST`, `SMTP_PORT` (465), `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`, and optionally `MAIL_BCC`. For Gmail or Workspace, use `smtp.gmail.com` with an app password.
+- **Import from Pipedrive (Settings).** Upload the Pipedrive deals CSV export. You get a preview first. Columns are matched automatically, missing stages are created, deals are merged by phone, and no texts are sent.
+- **Backups.** The database is copied every night, and the last 14 copies are kept on the volume. Railway also snapshots the volume on its own schedule. From Settings you can download a full backup or export deals and invoices as CSV at any time.
+- **Claude connector (MCP).** The link is shown on the Settings page. Add it in Claude as a custom connector to work the pipeline, text leads, send invoices and guest cards, search properties and edit Instagram keywords.

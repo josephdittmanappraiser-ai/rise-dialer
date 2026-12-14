@@ -82,6 +82,7 @@ function mock(handler) {
     JUSTCALL_API_KEY: 'k', JUSTCALL_API_SECRET: 's', JUSTCALL_NUMBER: '(832) 555-0000', JUSTCALL_API_BASE: base(jcSrv), JUSTCALL_WEBHOOK_TOKEN: 'jc-token',
     AIRTABLE_TOKEN: 'pat', AIRTABLE_BASE_ID: 'appXXXXXXXXXXXXXX', AIRTABLE_TABLE: 'Properties', AIRTABLE_API_BASE: base(atSrv),
     TEXT_HOURS: '0-24', SMS_REPLY_DELAY_MS: '50',
+    SMTP_HOST: 'smtp.test', SMTP_USER: 'u', SMTP_PASS: 'p', MAIL_FROM: 'Rise Apartments <info@riseapartments.com>',
   });
 
   // Stub Claude: answer based on the last message.
@@ -109,6 +110,9 @@ function mock(handler) {
     if (/tour/i.test(last)) return { text: 'Got it, the team will confirm.', actions: [{ type: 'handoff', reason: 'Tour Saturday 2pm at Montrose Lofts' }] };
     return { text: 'Hey! What area are you looking in?', actions: [] };
   };
+
+  const mails = [];
+  require('../src/mailer')._setSender(async (m) => { mails.push(m); return { messageId: 'x' }; });
 
   const { server } = require('../src/server');
   await new Promise((r) => (server.listening ? r() : server.on('listening', r)));
@@ -444,6 +448,143 @@ function mock(handler) {
   const airtable = require('../src/airtable');
   assert.match(airtable.describe((await airtable.search('parkside downtown'))[0]), /Special: 2 months free/);
   console.log('✓ won/lost, JustCall history sync, stage editing, Airtable lookup');
+
+
+  // ===================== invoices, guest cards, import, backups, connector =====================
+  const invoices = require('../src/invoices');
+  // Guest card: emailed automatically when a deal with a property email moves to "Tour scheduled"
+  r4 = await post('/deals', { name: 'Kim Lee', phone: '713-555-0177', move_date: 'Feb 1', budget: '$1,600', bedrooms: '2' });
+  const kim = await r4.json();
+  await post(`/deals/${kim.id}`, { property_name: 'Parkside Residences', property_email: 'leasing@parkside.test', tour_at: 'Fri 11 AM' }, 'PUT');
+  await post(`/deals/${kim.id}/stage`, { stage_id: crm.stageByName('Tour scheduled').id });
+  await wait(100);
+  const gc = mails.find((m) => m.to === 'leasing@parkside.test');
+  assert.ok(gc, 'guest card emailed');
+  assert.match(gc.subject, /^Guest card: Kim Lee – referred by Rise Apartments HTX$/);
+  assert.match(gc.text, /Phone: \+17135550177/);
+  assert.ok((await get(`/deals/${kim.id}`)).deal.guest_card_sent_at);
+  // Not sent twice
+  await post(`/deals/${kim.id}/stage`, { stage_id: crm.stageByName('Toured').id });
+  await post(`/deals/${kim.id}/stage`, { stage_id: crm.stageByName('Tour scheduled').id });
+  await wait(100);
+  assert.equal(mails.filter((m) => m.to === 'leasing@parkside.test').length, 1);
+  console.log('✓ guest card emailed once when the tour is scheduled');
+
+  // Invoice from the deal: rent × commission %
+  r4 = await post('/invoices', { deal_id: kim.id });
+  assert.equal(r4.status, 400, 'needs rent and commission');
+  await post(`/deals/${kim.id}`, { unit_number: '2207', rent: 1800, commission_rate: 75, move_in_date: '2027-02-01' }, 'PUT');
+  r4 = await post('/invoices', { deal_id: kim.id });
+  const invc = await r4.json();
+  assert.equal(invc.number, 'RA-1001');
+  assert.equal(invc.amount, 1350);
+  assert.equal(invc.tenant_name, 'Kim Lee');
+  assert.equal(invc.property_email, 'leasing@parkside.test');
+  let page = await (await fetch(invc.view_url.replace('https://bot.example.com', url))).text();
+  assert.match(page, /RA-1001/); assert.match(page, /\$1,350\.00/); assert.match(page, /2207/); assert.match(page, /February 1, 2027/); assert.match(page, /75%/); assert.match(page, /Kim Lee/);
+  r4 = await post(`/invoices/${invc.id}/send`, {});
+  assert.equal(r4.status, 200);
+  const im = mails.at(-1);
+  assert.equal(im.to, 'leasing@parkside.test');
+  assert.match(im.subject, /^Invoice RA-1001 – Kim Lee, Unit 2207/);
+  detail = await get(`/deals/${kim.id}`);
+  assert.equal(detail.deal.stage.name, 'Moved in – invoice sent');
+  assert.equal(detail.deal.invoice_number, 'RA-1001');
+  assert.equal(detail.deal.invoice_amount, 1350);
+  assert.equal((await post('/invoices', { deal_id: kim.id }).then((x) => x.json())).number, 'RA-1002');
+  console.log('✓ invoice created from deal, emailed with a public view link, deal moved along');
+
+  // Reminder after 14 days, collections after 6 months
+  db.run('UPDATE invoices SET sent_at = ? WHERE id = ?', new Date(Date.now() - 15 * 86400e3).toISOString(), invc.id);
+  let rr = await invoices.runReminders(bot.notifySlack);
+  assert.equal(rr.reminders, 1);
+  assert.match(mails.at(-1).subject, /^Reminder: invoice RA-1001/);
+  rr = await invoices.runReminders(bot.notifySlack);
+  assert.equal(rr.reminders, 0, 'next reminder waits 14 days');
+  db.run('UPDATE invoices SET sent_at = ? WHERE id = ?', new Date(Date.now() - 190 * 86400e3).toISOString(), invc.id);
+  rr = await invoices.runReminders(bot.notifySlack);
+  assert.equal(rr.collections, 1);
+  assert.equal((await get('/invoices?status=collections'))[0].number, 'RA-1001');
+  assert.equal((await get(`/deals/${kim.id}`)).deal.stage.name, 'Collections');
+  assert.ok(calls.find((c) => c.host === 'slack' && /invoice RA-1001/.test(c.body.text)));
+  r4 = await post(`/invoices/${invc.id}/paid`, { paid_date: '2027-03-01' });
+  assert.equal((await r4.json()).status, 'paid');
+  detail = await get(`/deals/${kim.id}`);
+  assert.equal(detail.deal.status, 'won');
+  assert.equal(detail.deal.paid_at, '2027-03-01');
+  console.log('✓ invoice reminders, 6-month collections, mark paid → deal won');
+
+  // Pipedrive CSV import
+  const csv = [
+    'Deal - Title,Deal - Stage,Deal - Status,Deal - Value,Person - Name,Person - Phone,Person - Email,Deal - Owner,Move Date,Budget,Bedrooms,Area,Deal - Lost reason,Deal - Label',
+    '"Sam Ortiz deal",List sent,Open,0,Sam Ortiz,"(832) 555-0101, 8325550102",sam@x.com,Lindsay,2027-01-10,"$1,200",1,Midtown,,Hot',
+    'Jo deal,Hot Leads,Open,,Jo Park,7135550100,,John,,,,,,',
+    'Old deal,Applied,Lost,,Al Fox,2815550188,,,,,,,No response,',
+    ',,,,,,,,,,,,,',
+  ].join('\n');
+  let imp = await fetch(`${url}/api/import/pipedrive?dry=1`, { method: 'POST', headers: { cookie, 'Content-Type': 'text/csv' }, body: csv }).then((x) => x.json());
+  assert.equal(imp.rows, 3);
+  assert.equal(imp.mapping.phone, 'Person - Phone');
+  assert.equal(imp.mapping.name, 'Person - Name');
+  assert.deepEqual(imp.newStages, ['Hot Leads']);
+  assert.equal(imp.sample[0].budget, '$1,200');
+  imp = await fetch(`${url}/api/import/pipedrive`, { method: 'POST', headers: { cookie, 'Content-Type': 'text/csv' }, body: csv }).then((x) => x.json());
+  assert.equal(imp.created, 2); assert.equal(imp.updated, 1, 'Jo matched Maria’s open deal by phone');
+  const sam = (await get('/deals?q=ortiz'))[0];
+  assert.equal(sam.phone, '+18325550101'); assert.equal(sam.stage.name, 'List sent'); assert.equal(sam.area, 'Midtown');
+  assert.match(sam.notes, /Other phones: 8325550102/); assert.match(sam.notes, /Deal - Label: Hot/);
+  assert.equal((await get(`/deals/${sam.id}`)).outbox.length, 0, 'imports never text');
+  const al = (await get('/deals?status=lost&q=fox'))[0];
+  assert.equal(al.lost_reason, 'No response');
+  assert.ok(crm.stageByName('Hot Leads'));
+  console.log('✓ Pipedrive CSV import (preview, column matching, merge by phone, no texts)');
+
+  // Backups and exports
+  const fsx = require('fs');
+  r4 = await post('/backups', {});
+  const bk = await r4.json();
+  assert.equal(bk.files.length, 1);
+  const dl = await fetch(`${url}/api/backups/download`, { headers: { cookie } });
+  assert.equal(dl.status, 200);
+  const buf = Buffer.from(await dl.arrayBuffer());
+  assert.equal(buf.slice(0, 15).toString(), 'SQLite format 3');
+  const tmpdb = require('path').join(dataDir, 'check.db'); fsx.writeFileSync(tmpdb, buf);
+  const { DatabaseSync } = require('node:sqlite');
+  assert.ok(new DatabaseSync(tmpdb).prepare('SELECT COUNT(*) AS n FROM deals').get().n >= 6);
+  const dcsv = await (await fetch(`${url}/api/export/deals.csv`, { headers: { cookie } })).text();
+  assert.match(dcsv.split('\n')[0], /^id,name,phone/); assert.match(dcsv, /Kim Lee/);
+  console.log('✓ backups and CSV exports');
+
+  // Claude connector (MCP)
+  const mcpUrl = (await get('/backups')).mcpUrl.replace('https://bot.example.com', url);
+  const rpc = async (method, params, id = 1) => {
+    const res = await fetch(mcpUrl, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id, method, params }) });
+    return res.json();
+  };
+  const bad = await fetch(`${url}/mcp/wrong`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  assert.equal(bad.status, 401);
+  const initR = await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } });
+  assert.equal(initR.result.serverInfo.name, 'rise-locating');
+  const toolsR = await rpc('tools/list', {}, 2);
+  const names = toolsR.result.tools.map((t) => t.name);
+  for (const n of ['pipeline_summary', 'search_deals', 'get_deal', 'create_deal', 'move_deal', 'send_text', 'create_invoice', 'send_invoice', 'mark_invoice_paid', 'send_guest_card', 'lookup_properties', 'save_keyword']) assert.ok(names.includes(n), n);
+  const callT = async (name, args) => JSON.parse((await rpc('tools/call', { name, arguments: args }, 3)).result.content[0].text);
+  const sum = await callT('pipeline_summary', {});
+  assert.ok(sum.stages.find((x) => x.stage === 'List sent').open_deals >= 1);
+  const g = await callT('get_deal', { deal: 'Sam Ortiz' });
+  assert.equal(g.deal.phone, '+18325550101');
+  const mv = await callT('move_deal', { deal: '(832) 555-0101', stage: 'Toured', send_stage_text: false });
+  assert.equal(mv.stage, 'Toured');
+  const before = jcCalls('/texts/new').length;
+  await callT('send_text', { deal: String(sam.id), body: 'Hi Sam!' });
+  assert.equal(jcCalls('/texts/new').length, before + 1);
+  const ci = await callT('create_invoice', { deal: 'Sam Ortiz', property_name: 'Midtown Arts', rent: 1200, commission_rate: 50 });
+  assert.equal(ci.amount, 600); assert.match(ci.view_url, /\/i\//);
+  const props = await callT('lookup_properties', { query: 'montrose' });
+  assert.equal(props[0].Name, 'The Montrose Lofts');
+  const errR = await rpc('tools/call', { name: 'move_deal', arguments: { deal: 'nobody here', stage: 'Toured' } }, 4);
+  assert.equal(errR.result.isError, true);
+  console.log('✓ Claude connector: tools for pipeline, texting, invoices, properties');
 
   // Keyword CRUD
   r = await post('/rules', { name: 'Townhome', keywords: 'TOWNHOME, TH', comment_replies: 'DM’d you!\nCheck DMs', dm_text: 'Hi {first_name}!', on_comments: true, on_dms: false });

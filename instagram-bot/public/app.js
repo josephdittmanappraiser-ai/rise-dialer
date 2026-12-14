@@ -39,7 +39,7 @@ function route() {
   if (/^d\d+$/.test(hash)) { dealId = Number(hash.slice(1)); hash = 'deal'; }
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('hidden', t.id !== `tab-${hash}`));
   document.querySelectorAll('nav a').forEach((a) => a.classList.toggle('active', a.dataset.tab === (hash === 'deal' ? 'pipeline' : hash)));
-  ({ pipeline: CRM.loadPipeline, deal: () => CRM.openDeal(dealId), stages: CRM.loadStages, inbox: loadInbox, keywords: loadRules, leads: loadLeads, comments: loadComments, settings: () => { loadSettings(); CRM.loadCrmStatus(); } }[hash] || CRM.loadPipeline)();
+  ({ pipeline: CRM.loadPipeline, deal: () => CRM.openDeal(dealId), stages: CRM.loadStages, invoices: CRM.loadInvoices, inbox: loadInbox, keywords: loadRules, leads: loadLeads, comments: loadComments, settings: () => { loadSettings(); CRM.loadCrmStatus(); CRM.loadAdmin(); } }[hash] || CRM.loadPipeline)();
   checkBanner();
 }
 window.addEventListener('hashchange', route);

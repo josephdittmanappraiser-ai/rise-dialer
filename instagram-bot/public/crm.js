@@ -142,6 +142,8 @@ const CRM = (() => {
         <div class="row">
           ${d.phone ? `<button id="callBtn" class="call">📞 Call in JustCall</button>` : ''}
           <select id="stageSel">${stages.map((s) => `<option value="${s.id}" ${s.id === d.stage_id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>
+          <button class="secondary" id="guestBtn">Guest card</button>
+          <button class="secondary" id="invBtn">Create invoice</button>
           ${d.status === 'open' ? '<button class="secondary" id="wonBtn">Won</button><button class="danger" id="lostBtn">Lost</button>' : '<button class="secondary" id="reopenBtn">Reopen</button>'}
         </div>
       </div>
@@ -208,6 +210,23 @@ const CRM = (() => {
       catch (err) { alertBox(err.message); }
     };
     $('#syncBtn').onclick = () => openDeal(d.id);
+    $('#guestBtn').onclick = async () => {
+      const g = await api(`/deals/${d.id}/guest-card`);
+      if (g.email_ready) {
+        const to = prompt(`Email this guest card to:\n\n${g.text}`, g.to || '');
+        if (!to) return;
+        try { await api(`/deals/${d.id}/guest-card`, { method: 'POST', body: { to } }); alertBox('Guest card sent.'); openDeal(d.id, { sync: false }); } catch (e) { alertBox(e.message); }
+      } else {
+        location.href = `mailto:${encodeURIComponent(g.to || '')}?subject=${encodeURIComponent(g.subject)}&body=${encodeURIComponent(g.text)}`;
+      }
+    };
+    $('#invBtn').onclick = async () => {
+      try {
+        const i = await api('/invoices', { method: 'POST', body: { deal_id: d.id } });
+        alertBox(`Invoice ${i.number} created for ${money(i.amount)}. Review and send it from the Invoices tab.`);
+        location.hash = 'invoices';
+      } catch (e) { alertBox(e.message); }
+    };
     document.querySelectorAll('[data-cancel]').forEach((b) => { b.onclick = async () => { await api(`/outbox/${b.dataset.cancel}`, { method: 'DELETE' }); openDeal(d.id, { sync: false }); }; });
   }
 
@@ -255,6 +274,80 @@ const CRM = (() => {
       <p>AI texting model: <code>${esc(s.smsModel)}</code> · automatic texts between ${esc(s.textHours)}h Central</p>`;
   }
 
-  document.addEventListener('DOMContentLoaded', () => { initPipeline(); initStages(); });
-  return { loadPipeline, openDeal, refreshDeal, loadStages, loadCrmStatus };
+  // ---- invoices ---------------------------------------------------------------
+  async function loadInvoices() {
+    const list = await api(`/invoices?status=${$('#invStatus').value}`);
+    $('#invTable').innerHTML = `<tr><th>#</th><th>Property</th><th>Resident</th><th>Unit</th><th>Move-in</th><th>Amount</th><th>Status</th><th>Sent</th><th></th></tr>` + (list.map((i) => `<tr>
+      <td><a href="${esc(i.view_url)}" target="_blank" rel="noopener">${esc(i.number)}</a></td>
+      <td>${esc(i.property_name)}<div class="muted small">${esc(i.property_email || 'no email')}</div></td>
+      <td>${i.deal_id ? `<a href="#d${i.deal_id}">${esc(i.tenant_name || i.deal_name || '')}</a>` : esc(i.tenant_name)}</td>
+      <td>${esc(i.unit_number)}</td><td>${esc(i.move_in_date)}</td><td>${money(i.amount)}</td>
+      <td><span class="pill ${i.status === 'paid' ? 'lead' : i.status === 'collections' ? 'human' : ''}">${esc(i.status)}</span>${i.reminders_sent ? `<div class="muted small">${i.reminders_sent} reminder(s)</div>` : ''}</td>
+      <td>${when(i.sent_at)}</td>
+      <td class="row" style="gap:4px">
+        ${i.status !== 'paid' ? `<button class="secondary" data-edit="${i.id}">Edit</button><button data-send="${i.id}">Email</button><button class="secondary" data-marksent="${i.id}">Mark sent</button><button class="secondary" data-paid="${i.id}">Paid</button>` : ''}
+      </td></tr>`).join('') || '<tr><td colspan="9" class="muted">No invoices.</td></tr>');
+    const act = (sel, fn) => document.querySelectorAll(sel).forEach((b) => { b.onclick = async () => { try { await fn(b); } catch (e) { alertBox(e.message); } loadInvoices(); }; });
+    act('[data-send]', async (b) => { const i = list.find((x) => String(x.id) === b.dataset.send); const to = prompt('Email invoice to:', i.property_email || ''); if (to) { await api(`/invoices/${i.id}/send`, { method: 'POST', body: { to } }); alertBox(`Invoice ${i.number} emailed.`); } });
+    act('[data-marksent]', (b) => api(`/invoices/${b.dataset.marksent}/mark-sent`, { method: 'POST' }));
+    act('[data-paid]', (b) => { const dt = prompt('Paid on (YYYY-MM-DD)', new Date().toISOString().slice(0, 10)); return dt ? api(`/invoices/${b.dataset.paid}/paid`, { method: 'POST', body: { paid_date: dt } }) : null; });
+    act('[data-edit]', async (b) => {
+      const i = list.find((x) => String(x.id) === b.dataset.edit);
+      const body = {};
+      for (const [k, label] of [['property_name', 'Property'], ['property_email', 'Property email'], ['property_address', 'Property address'], ['tenant_name', 'Resident'], ['unit_number', 'Unit'], ['move_in_date', 'Move-in date'], ['rent', 'Monthly rent'], ['commission_rate', 'Commission %'], ['amount', 'Amount']]) {
+        const v = prompt(label, i[k] ?? ''); if (v === null) return; body[k] = v;
+      }
+      await api(`/invoices/${i.id}`, { method: 'PUT', body });
+    });
+  }
+
+  // ---- settings: company, import, backups ---------------------------------------
+  async function loadAdmin() {
+    const c = await api('/company');
+    const f = $('#companyForm');
+    for (const k of ['company_name', 'company_dba', 'company_address', 'company_phone', 'company_email', 'invoice_prefix', 'invoice_next', 'invoice_terms_days', 'invoice_reminder_days', 'payment_instructions']) f[k].value = c[k] ?? '';
+    f.auto_guest_card.checked = c.auto_guest_card === '1';
+    $('#emailStatus').innerHTML = c.email_ready ? `<span class="ok">✓ Email on, sending as ${esc(c.mail_from)}</span>` : '<span class="bad">✗ Email off: set SMTP_HOST, SMTP_USER, SMTP_PASS and MAIL_FROM in Railway to email invoices and guest cards</span>';
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const body = {};
+      for (const k of ['company_name', 'company_dba', 'company_address', 'company_phone', 'company_email', 'invoice_prefix', 'invoice_next', 'invoice_terms_days', 'invoice_reminder_days', 'payment_instructions']) body[k] = f[k].value;
+      body.auto_guest_card = f.auto_guest_card.checked ? '1' : '0';
+      await api('/company', { method: 'PUT', body });
+      $('#companySaved').textContent = 'Saved ✓'; setTimeout(() => { $('#companySaved').textContent = ''; }, 2500);
+    };
+    const b = await api('/backups');
+    $('#backupCard').innerHTML = `
+      <p>Nightly backups: ${b.last ? `last one ${when(b.last)}` : 'first one runs tonight'} · ${b.files.length} kept on the server</p>
+      <div class="row"><a href="/api/backups/download"><button type="button">Download full backup</button></a>
+        <a href="/api/export/deals.csv"><button type="button" class="secondary">Export deals (CSV)</button></a>
+        <a href="/api/export/invoices.csv"><button type="button" class="secondary">Export invoices (CSV)</button></a>
+        <button type="button" class="secondary" id="backupNow">Back up now</button></div>
+      <p style="margin-top:14px">Claude connector link (add as a custom connector in Claude; keep it private):<br><code>${esc(b.mcpUrl)}</code></p>`;
+    $('#backupNow').onclick = async () => { await api('/backups', { method: 'POST' }); loadAdmin(); };
+    $('#importFile').onchange = async (e) => {
+      const file = e.target.files[0]; if (!file) return;
+      const text = await file.text();
+      const post = (dry) => fetch(`/api/import/pipedrive${dry ? '?dry=1' : ''}`, { method: 'POST', headers: { 'Content-Type': 'text/csv' }, body: text }).then(async (r) => { const j = await r.json(); if (!r.ok) throw new Error(j.error); return j; });
+      try {
+        const p = await post(true);
+        $('#importResult').innerHTML = `<p><b>${p.rows}</b> deals found.</p>
+          <p class="muted small">Columns matched: ${Object.entries(p.mapping).map(([k, v]) => `${esc(k)} ← “${esc(v)}”`).join(', ')}</p>
+          ${p.newStages.length ? `<p class="muted small">New stages that will be added: ${p.newStages.map(esc).join(', ')}</p>` : ''}
+          <div class="tablewrap"><table><tr><th>Name</th><th>Phone</th><th>Stage</th><th>Status</th></tr>${p.sample.map((d) => `<tr><td>${esc(d.name)}</td><td>${esc(d.phone)}</td><td>${esc(d.stage)}</td><td>${esc(d.status)}</td></tr>`).join('')}</table></div>
+          <button id="doImport" style="margin-top:10px">Import ${p.rows} deals</button>`;
+        $('#doImport').onclick = async () => {
+          const r = await post(false);
+          $('#importResult').innerHTML = `<p class="ok">Imported: ${r.created} new, ${r.updated} merged with existing, ${r.skipped} skipped.</p>${r.errors.length ? `<p class="bad small">${r.errors.slice(0, 20).map(esc).join('<br>')}</p>` : ''}`;
+          stages = [];
+        };
+      } catch (err) { $('#importResult').innerHTML = `<p class="bad">${esc(err.message)}</p>`; }
+    };
+  }
+
+  document.addEventListener('DOMContentLoaded', () => {
+    initPipeline(); initStages();
+    $('#invStatus').addEventListener('change', loadInvoices);
+  });
+  return { loadPipeline, openDeal, refreshDeal, loadStages, loadCrmStatus, loadInvoices, loadAdmin };
 })();

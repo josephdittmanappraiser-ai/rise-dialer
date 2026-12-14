@@ -107,3 +107,4 @@ h3 { font-size: 15px; margin: 6px 0 10px; }
   .textcol { height: 70vh; position: static; order: -1; }
   .col { flex-basis: 82vw; }
 }
+.toolbar select { width: auto; margin: 0; }

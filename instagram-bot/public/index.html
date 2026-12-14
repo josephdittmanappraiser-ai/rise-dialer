@@ -22,6 +22,7 @@
       <strong id="brand">Rise Locating</strong>
       <nav>
         <a href="#pipeline" data-tab="pipeline">Pipeline</a>
+        <a href="#invoices" data-tab="invoices">Invoices</a>
         <a href="#inbox" data-tab="inbox">Instagram</a>
         <a href="#keywords" data-tab="keywords">Keywords</a>
         <a href="#leads" data-tab="leads">Leads</a>
@@ -56,6 +57,14 @@
       </form>
       <div id="board" class="board"></div>
       <div id="dealList" class="tablewrap hidden"></div>
+    </section>
+
+    <section id="tab-invoices" class="tab">
+      <div class="toolbar"><h2>Commission invoices</h2>
+        <div class="row"><select id="invStatus"><option value="unpaid">Unpaid</option><option value="draft">Draft</option><option value="sent">Sent</option><option value="paid">Paid</option><option value="collections">Collections</option><option value="all">All</option></select>
+        <a href="/api/export/invoices.csv"><button type="button" class="secondary">Export CSV</button></a></div></div>
+      <p class="muted">Create invoices from a deal (Deal → Create invoice). Unpaid invoices get a reminder email every few days, and anything unpaid 6 months after it was sent goes to Collections with a Slack alert.</p>
+      <div class="tablewrap"><table id="invTable"></table></div>
     </section>
 
     <section id="tab-deal" class="tab"><div id="dealView"></div></section>
@@ -99,6 +108,32 @@
       <div class="card" id="statusCard"></div>
       <h2>Texting (JustCall) &amp; property list (Airtable)</h2>
       <div class="card" id="crmStatus"></div>
+      <h2>Company &amp; invoice details</h2>
+      <form class="card" id="companyForm">
+        <div class="fgrid">
+          <label>Legal name<input name="company_name"></label>
+          <label>Doing business as<input name="company_dba"></label>
+          <label>Address<input name="company_address"></label>
+          <label>Phone<input name="company_phone"></label>
+          <label>Email (replies go here)<input name="company_email"></label>
+          <label>Invoice number prefix<input name="invoice_prefix"></label>
+          <label>Next invoice number<input name="invoice_next"></label>
+          <label>Payment terms (days)<input name="invoice_terms_days" type="number"></label>
+          <label>Reminder every (days, 0 = off)<input name="invoice_reminder_days" type="number"></label>
+        </div>
+        <label>Payment instructions<textarea name="payment_instructions" rows="2"></textarea></label>
+        <label class="check"><input type="checkbox" name="auto_guest_card"> Email the guest card automatically when a deal moves to “Tour scheduled”</label>
+        <p class="muted" id="emailStatus"></p>
+        <button type="submit">Save</button> <span class="muted" id="companySaved"></span>
+      </form>
+      <h2>Import from Pipedrive</h2>
+      <div class="card">
+        <p class="muted">In Pipedrive: Deals → … → Export filter results → CSV (include Person fields). Upload it here. You'll see what will be imported first. Imported deals never get automatic texts.</p>
+        <input type="file" id="importFile" accept=".csv,text/csv">
+        <div id="importResult"></div>
+      </div>
+      <h2>Backups &amp; Claude connector</h2>
+      <div class="card" id="backupCard"></div>
       <h2>Instagram AI assistant</h2>
       <form class="card" id="settingsForm">
         <label>Instructions for Claude
