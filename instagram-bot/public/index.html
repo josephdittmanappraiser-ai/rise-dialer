@@ -3,13 +3,13 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Rise Instagram DMs</title>
+  <title>Rise Locating</title>
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
   <div id="login" class="login hidden">
     <form id="loginForm" class="card">
-      <h1>Rise Instagram DMs</h1>
+      <h1>Rise Locating</h1>
       <label>Email<input name="email" type="email" autocomplete="username" required></label>
       <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
       <button type="submit">Log in</button>
@@ -19,17 +19,57 @@
 
   <div id="app" class="hidden">
     <header>
-      <strong id="brand">Rise Instagram DMs</strong>
+      <strong id="brand">Rise Locating</strong>
       <nav>
-        <a href="#inbox" data-tab="inbox">Inbox</a>
+        <a href="#pipeline" data-tab="pipeline">Pipeline</a>
+        <a href="#inbox" data-tab="inbox">Instagram</a>
         <a href="#keywords" data-tab="keywords">Keywords</a>
         <a href="#leads" data-tab="leads">Leads</a>
         <a href="#comments" data-tab="comments">Comments</a>
+        <a href="#stages" data-tab="stages">Stages</a>
         <a href="#settings" data-tab="settings">Settings</a>
       </nav>
       <button class="link" id="logout">Log out</button>
     </header>
     <div id="banner" class="banner hidden"></div>
+
+    <section id="tab-pipeline" class="tab wide">
+      <div class="toolbar">
+        <h2>Pipeline</h2>
+        <div class="row">
+          <div class="seg"><button type="button" data-view="board" class="on">Board</button><button type="button" data-view="list">List</button></div>
+          <button id="newDeal">+ Deal</button>
+        </div>
+      </div>
+      <form id="filters" class="filters">
+        <input name="q" placeholder="Search name, phone, property…">
+        <select name="stage"><option value="">All stages</option></select>
+        <select name="status"><option value="open">Open</option><option value="won">Won</option><option value="lost">Lost</option><option value="all">All</option></select>
+        <select name="source"><option value="">Any source</option><option>Instagram</option><option>Text</option><option>Manual</option></select>
+        <input name="area" placeholder="Area">
+        <input name="beds" placeholder="Beds" size="4">
+        <input name="budget_max" type="number" placeholder="Budget ≤ $">
+        <label class="check"><input type="checkbox" name="move_soon"> Moving in 30 days</label>
+        <label class="check"><input type="checkbox" name="waiting"> Waiting on us</label>
+        <label class="check"><input type="checkbox" name="needs_person"> AI off / needs person</label>
+        <button type="button" class="link" id="clearFilters">Clear</button>
+      </form>
+      <div id="board" class="board"></div>
+      <div id="dealList" class="tablewrap hidden"></div>
+    </section>
+
+    <section id="tab-deal" class="tab"><div id="dealView"></div></section>
+
+    <section id="tab-stages" class="tab">
+      <div class="toolbar"><h2>Stages &amp; automatic texts</h2><button id="newStage">+ Stage</button></div>
+      <p class="muted">When a deal enters a stage, its text goes out automatically by JustCall (only between <span id="textHours">9–20</span>h Central). Follow-ups repeat every N days while the person hasn't replied, up to the max. Fill-ins: {first_name} {name} {move_date} {area} {property} {tour_at}.</p>
+      <div id="stages"></div>
+      <h2>AI texting instructions</h2>
+      <form class="card" id="smsSettings">
+        <textarea name="sms_instructions" rows="18"></textarea>
+        <button type="submit">Save</button> <span class="muted" id="smsSaved"></span>
+      </form>
+    </section>
 
     <section id="tab-inbox" class="tab">
       <div class="inbox">
@@ -57,7 +97,9 @@
     <section id="tab-settings" class="tab">
       <h2>Connection</h2>
       <div class="card" id="statusCard"></div>
-      <h2>AI assistant</h2>
+      <h2>Texting (JustCall) &amp; property list (Airtable)</h2>
+      <div class="card" id="crmStatus"></div>
+      <h2>Instagram AI assistant</h2>
       <form class="card" id="settingsForm">
         <label>Instructions for Claude
           <textarea name="ai_instructions" rows="16"></textarea>
@@ -99,6 +141,24 @@
     </form>
   </template>
 
+  <template id="stageTpl">
+    <form class="card stage">
+      <div class="row">
+        <label class="grow">Stage name<input name="name" required></label>
+        <label style="width:90px">Order<input name="position" type="number"></label>
+        <label class="check"><input type="checkbox" name="is_won"> Counts as won/paid</label>
+      </div>
+      <label>Text sent when a deal enters this stage (blank = none)<textarea name="auto_text" rows="3"></textarea></label>
+      <div class="row">
+        <label style="width:170px">Follow up every (days, 0 = off)<input name="followup_days" type="number" step="0.5" min="0"></label>
+        <label style="width:120px">Max follow-ups<input name="max_followups" type="number" min="0"></label>
+      </div>
+      <label>Follow-up text<textarea name="followup_text" rows="2"></textarea></label>
+      <div class="row"><button type="submit">Save</button><button type="button" class="danger" data-delete>Delete</button><span class="muted" data-saved></span></div>
+    </form>
+  </template>
+
+  <script src="/crm.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

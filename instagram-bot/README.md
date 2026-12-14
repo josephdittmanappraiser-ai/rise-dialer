@@ -1,4 +1,4 @@
-# Rise Instagram DMs
+# Rise Locating (Instagram DMs + pipeline)
 
 Rise Apartments HTX's own ManyChat-style Instagram assistant. It runs on Railway next to Rise Dialer and uses the **official Instagram API (Instagram Login)**. It never logs in as a person or scrapes, which is what keeps accounts from getting flagged.
 
@@ -38,3 +38,23 @@ A volume mounted at `/data` holds the database.
 
 ## Tests
 `npm test` runs the whole flow against fake Instagram, Pipedrive and Slack servers.
+
+## Pipeline (CRM)
+A Pipedrive-style board for the locating business: stages, drag-and-drop, filters (search, stage, status, source, area, beds, budget, moving in 30 days, waiting on us, needs a person) and a list view.
+
+- **Each deal** has a **Call in JustCall** button, which opens JustCall's dialer with the number filled in. It also shows the full text thread, live, plus lead, tour, lease and invoice fields, notes and activity.
+- **Instagram → texting.** When the Instagram assistant gets a phone number, the person becomes a deal in **New lead**, and its intro text goes out from the JustCall line.
+- **Stage texts and follow-ups** are plain rules, edited on the **Stages** page. Entering a stage sends that stage's text, and follow-ups repeat every N days until the person replies. Automated texts only go out during `TEXT_HOURS` (default 9–20 Central).
+- **AI texting.** Claude (`AI_SMS_MODEL`, default `claude-haiku-5-5`) answers texts. It looks up properties in Airtable, sends matching apartments, collects tour times and moves the deal along. When a person needs to step in, it hands off and posts to Slack. A teammate texting from JustCall or the dashboard turns the AI off for that lead.
+- **STOP** marks the person "do not text".
+- **Collections.** An invoice that is still unpaid 6 months after it was sent moves the deal to **Collections** and posts to Slack.
+
+| Variable | What |
+|---|---|
+| `JUSTCALL_API_KEY` / `JUSTCALL_API_SECRET` | JustCall → Settings → Developers → API key and secret |
+| `JUSTCALL_NUMBER` | The apartment line, e.g. `+18325551234` (comma-separate several; texts go out from the first) |
+| `AIRTABLE_TOKEN` | Airtable personal access token with `data.records:read` on the property base |
+| `AIRTABLE_BASE_ID` / `AIRTABLE_TABLE` (/ `AIRTABLE_VIEW`) | The property list the AI searches |
+| `TEXT_HOURS`, `AI_SMS_MODEL`, `AUTO_CREATE_FROM_TEXT` | Optional |
+
+JustCall webhook: in JustCall → Settings → Webhooks, add the URL shown on the dashboard's Settings page for **SMS Received**, **SMS Sent** and **SMS Status Updated**.

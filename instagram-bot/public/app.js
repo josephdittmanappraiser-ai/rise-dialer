@@ -33,11 +33,13 @@ $('#logout').addEventListener('click', async () => { await api('/logout', { meth
 // ---- routing -------------------------------------------------------------
 let currentConvo = null;
 function route() {
-  let hash = location.hash.slice(1) || 'inbox';
+  let hash = location.hash.slice(1) || 'pipeline';
   if (/^c\d+$/.test(hash)) { currentConvo = Number(hash.slice(1)); hash = 'inbox'; }
+  let dealId = null;
+  if (/^d\d+$/.test(hash)) { dealId = Number(hash.slice(1)); hash = 'deal'; }
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('hidden', t.id !== `tab-${hash}`));
-  document.querySelectorAll('nav a').forEach((a) => a.classList.toggle('active', a.dataset.tab === hash));
-  ({ inbox: loadInbox, keywords: loadRules, leads: loadLeads, comments: loadComments, settings: loadSettings }[hash] || loadInbox)();
+  document.querySelectorAll('nav a').forEach((a) => a.classList.toggle('active', a.dataset.tab === (hash === 'deal' ? 'pipeline' : hash)));
+  ({ pipeline: CRM.loadPipeline, deal: () => CRM.openDeal(dealId), stages: CRM.loadStages, inbox: loadInbox, keywords: loadRules, leads: loadLeads, comments: loadComments, settings: () => { loadSettings(); CRM.loadCrmStatus(); } }[hash] || CRM.loadPipeline)();
   checkBanner();
 }
 window.addEventListener('hashchange', route);
@@ -49,7 +51,7 @@ async function checkBanner() {
     if (!s.connected) { b.innerHTML = 'Instagram isn’t connected yet. Go to <a href="#settings">Settings</a> to finish setup.'; b.classList.remove('hidden'); }
     else if (!s.ai) { b.textContent = 'ANTHROPIC_API_KEY is missing, so the AI can’t reply yet.'; b.classList.remove('hidden'); }
     else b.classList.add('hidden');
-    if (s.username) $('#brand').textContent = `@${s.username} DMs`;
+    
   } catch {}
 }
 
@@ -209,5 +211,11 @@ async function loadSettings() {
   };
 }
 
-setInterval(() => { if (!$('#app').classList.contains('hidden') && (location.hash || '#inbox').match(/^#(inbox|c\d+)$/) && !document.activeElement.closest('form')) loadInbox(); }, 15000);
+setInterval(() => {
+  if ($('#app').classList.contains('hidden') || (document.activeElement && document.activeElement.closest('form'))) return;
+  const h = location.hash || '#pipeline';
+  if (/^#(inbox|c\d+)$/.test(h)) loadInbox();
+  else if (/^#d\d+$/.test(h)) CRM.refreshDeal();
+  else if (h === '#pipeline') CRM.loadPipeline();
+}, 10000);
 api('/me').then((m) => (m.loggedIn ? showApp() : showLogin())).catch(showLogin);

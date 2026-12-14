@@ -19,8 +19,9 @@ function mock(handler) {
         try { parsed = JSON.parse(body); } catch { parsed = Object.fromEntries(new URLSearchParams(body)); }
         const out = handler(req.method, url, parsed, req);
         calls.push({ host: s.name, method: req.method, path: url.pathname, query: Object.fromEntries(url.searchParams), body: parsed, auth: req.headers.authorization });
-        res.writeHead(out.status || 200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify(out.body ?? out));
+        const httpStatus = typeof out.status === 'number' ? out.status : 200;
+        res.writeHead(httpStatus, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(typeof out.status === 'number' ? out.body : out));
       });
     });
     s.listen(0, () => resolve(s));
@@ -49,6 +50,25 @@ function mock(handler) {
   pdSrv.name = 'pd';
   const slackSrv = await mock(() => ({ ok: true }));
   slackSrv.name = 'slack';
+  let jcId = 1000;
+  const jcSrv = await mock((m, url, body) => {
+    if (m === 'POST' && url.pathname.endsWith('/texts/new')) {
+      return { status: 'success', data: { id: ++jcId, contact_number: body.contact_number, justcall_number: body.justcall_number, direction: 'Outgoing', sms_info: { body: body.body }, delivery_status: 'sent' } };
+    }
+    if (m === 'GET' && url.pathname.endsWith('/texts')) {
+      return { status: 'success', data: [
+        { id: 555, contact_number: url.searchParams.get('contact_number'), justcall_number: '+18325550000', direction: 'Incoming', sms_info: { body: 'old text from before' }, sms_date: '2026-12-01', sms_time: '15:00:00' },
+        { id: 556, contact_number: url.searchParams.get('contact_number'), justcall_number: '+19995550000', direction: 'Incoming', sms_info: { body: 'other line' }, sms_date: '2026-12-01', sms_time: '15:01:00' },
+      ] };
+    }
+    return { status: 404, body: { status: 'error', message: 'nope' } };
+  });
+  jcSrv.name = 'jc';
+  const atSrv = await mock(() => ({ records: [
+    { id: 'rec1', fields: { Name: 'Parkside Residences', Area: 'Downtown', Special: '2 months free', 'Price 1BR': 1450, Link: 'https://example.com/parkside' } },
+    { id: 'rec2', fields: { Name: 'The Montrose Lofts', Area: 'Montrose', Special: '6 weeks free', 'Price 1BR': 1300 } },
+  ] }));
+  atSrv.name = 'at';
 
   const base = (s) => `http://127.0.0.1:${s.address().port}`;
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'igbot-'));
@@ -59,6 +79,9 @@ function mock(handler) {
     ANTHROPIC_API_KEY: 'test', PIPEDRIVE_API_TOKEN: 'pdtoken', PIPEDRIVE_API_BASE: base(pdSrv),
     SLACK_WEBHOOK_URL: `${base(slackSrv)}/hook`, ADMIN_EMAIL: 'joseph@example.com', ADMIN_PASSWORD: 'pw-123',
     REPLY_DELAY_MS: '50', ECHO_WAIT_MS: '50',
+    JUSTCALL_API_KEY: 'k', JUSTCALL_API_SECRET: 's', JUSTCALL_NUMBER: '(832) 555-0000', JUSTCALL_API_BASE: base(jcSrv), JUSTCALL_WEBHOOK_TOKEN: 'jc-token',
+    AIRTABLE_TOKEN: 'pat', AIRTABLE_BASE_ID: 'appXXXXXXXXXXXXXX', AIRTABLE_TABLE: 'Properties', AIRTABLE_API_BASE: base(atSrv),
+    TEXT_HOURS: '0-24', SMS_REPLY_DELAY_MS: '50',
   });
 
   // Stub Claude: answer based on the last message.
@@ -70,6 +93,21 @@ function mock(handler) {
     if (/713/.test(last)) return { text: 'Perfect, a locator will text you shortly! 🙌', lead: { phone: '713-555-0100', name: 'Maria' }, handoff: null };
     if (/human/i.test(last)) return { text: 'Got it, someone from the team will reply soon.', lead: {}, handoff: 'Asked for a person' };
     return { text: 'Nice! What’s your budget?', lead: { move_date: 'January' }, handoff: null };
+  };
+
+  const smsAi = require('../src/sms-ai');
+  const smsCalls = [];
+  smsAi.generate = async (dealId) => {
+    const crmM = require('../src/crm');
+    smsCalls.push(dealId);
+    const last = require('../src/db').get('SELECT body FROM texts WHERE deal_id = ? ORDER BY id DESC LIMIT 1', dealId).body;
+    if (/montrose/i.test(last)) {
+      crmM.updateDeal(dealId, { area: 'Montrose', budget: '$1,400' });
+      crmM.moveStage(dealId, crmM.stageByName('List sent').id, { by: 'AI', sendAutoText: false });
+      return { text: '1. The Montrose Lofts, 6 weeks free', actions: [{ type: 'stage', stage: 'List sent' }] };
+    }
+    if (/tour/i.test(last)) return { text: 'Got it, the team will confirm.', actions: [{ type: 'handoff', reason: 'Tour Saturday 2pm at Montrose Lofts' }] };
+    return { text: 'Hey! What area are you looking in?', actions: [] };
   };
 
   const { server } = require('../src/server');
@@ -238,6 +276,174 @@ function mock(handler) {
   r = await post(`/conversations/${(await get('/conversations')).find((c) => c.ig_user_id === '9100').id}/reply`, { text: 'hello?' });
   assert.equal(r.status, 400);
   console.log('✓ 24-hour window enforced');
+
+
+  // ===================== CRM pipeline =====================
+  const crm = require('../src/crm');
+  const db = require('../src/db');
+  const jcCalls = (p) => calls.filter((c) => c.host === 'jc' && c.path.endsWith(p));
+  const jhook = async (payload, token = 'jc-token', pause = 250) => {
+    const r = await fetch(`${url}/justcall/webhook/${token}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    await wait(pause);
+    return r.status;
+  };
+  const sms = (type, id, contact, body, direction, line = '+18325550000') => ({ type, data: { id, contact_number: contact, justcall_number: line, direction, sms_info: { body }, agent_name: direction === 'Outgoing' ? 'Lindsay' : '' } });
+
+  // Maria gave her number on Instagram → she's a deal in "New lead" with the intro text queued
+  let deals = await get('/deals');
+  const mariaDeal = deals.find((d) => d.phone === '+17135550100');
+  assert.ok(mariaDeal, 'Instagram lead became a deal');
+  assert.equal(mariaDeal.source, 'Instagram');
+  assert.equal(mariaDeal.stage.name, 'New lead');
+  assert.equal(mariaDeal.move_date, 'January');
+  assert.match(mariaDeal.dialer_url, /^https:\/\/app\.justcall\.io\/dialer\?numbers=%2B17135550100$/);
+  assert.ok(calls.find((c) => c.host === 'slack' && /added to the pipeline/.test(c.body.text)));
+  let detail = await get(`/deals/${mariaDeal.id}`);
+  assert.equal(detail.outbox.length, 1);
+  assert.match(detail.outbox[0].body, /^Hey Maria! This is Rise Apartments/);
+  assert.equal(detail.instagram.length > 0, true);
+  assert.equal(await crm.flushOutbox(), 1);
+  const sent1 = jcCalls('/texts/new')[0];
+  assert.equal(sent1.auth, 'k:s');
+  assert.equal(sent1.body.justcall_number, '+18325550000');
+  assert.equal(sent1.body.contact_number, '+17135550100');
+  console.log('✓ Instagram lead → pipeline deal → intro text through JustCall');
+
+  // Webhook security
+  assert.equal(await jhook(sms('sms.received', 1, '7135550100', 'hi', 'Incoming'), 'wrong'), 401);
+
+  // Echo of our own text is ignored; her reply gets an AI answer and moves the deal
+  await jhook(sms('sms.sent', 1001, '7135550100', sent1.body.body, 'Outgoing'));
+  assert.equal((await get(`/deals/${mariaDeal.id}`)).texts.length, 1);
+  await jhook(sms('sms.received', 2001, '7135550100', 'Montrose, 1 bed, around 1400', 'Incoming'));
+  await wait(250);
+  assert.equal(smsCalls.length, 1);
+  detail = await get(`/deals/${mariaDeal.id}`);
+  assert.equal(detail.deal.stage.name, 'List sent');
+  assert.equal(detail.deal.area, 'Montrose');
+  assert.equal(detail.texts.at(-1).sent_by, 'AI');
+  assert.match(detail.texts.at(-1).body, /Montrose Lofts/);
+  // Same webhook delivered twice → one reply
+  await jhook(sms('sms.received', 2001, '7135550100', 'Montrose, 1 bed, around 1400', 'Incoming'));
+  await wait(200);
+  assert.equal(smsCalls.length, 1);
+  console.log('✓ inbound text → AI reply + stage move; echoes and duplicates ignored');
+
+  // Tour request → hand-off: AI stops and Slack is told
+  await jhook(sms('sms.received', 2002, '7135550100', 'can I tour saturday at 2', 'Incoming'));
+  await wait(250);
+  detail = await get(`/deals/${mariaDeal.id}`);
+  assert.equal(detail.deal.ai_on, 0);
+  assert.ok(calls.find((c) => c.host === 'slack' && /needs a person/.test(c.body.text) && /Saturday 2pm/.test(c.body.text)));
+  await jhook(sms('sms.received', 2003, '7135550100', 'thanks!', 'Incoming'));
+  await wait(200);
+  assert.equal(smsCalls.length, 2, 'no AI reply once handed off');
+  console.log('✓ hand-off pauses the AI and alerts Slack');
+
+  // A teammate texting from the JustCall app is logged and pauses the AI
+  const r2 = await post(`/deals/${mariaDeal.id}`, { ai_on: true }, 'PUT');
+  assert.equal(r2.status, 200);
+  await jhook(sms('sms.sent', 9999, '7135550100', 'Hi Maria, this is Lindsay', 'Outgoing'));
+  detail = await get(`/deals/${mariaDeal.id}`);
+  assert.equal(detail.deal.ai_on, 0);
+  assert.ok(detail.texts.some((t) => t.sent_by === 'Lindsay (JustCall)'));
+  // Texts on another JustCall line are ignored
+  await jhook(sms('sms.received', 3001, '7135550100', 'insurance question', 'Incoming', '+19995550000'));
+  assert.ok(!(await get(`/deals/${mariaDeal.id}`)).texts.some((t) => t.body === 'insurance question'));
+  console.log('✓ JustCall app texts pause the AI; other lines are ignored');
+
+  // Dashboard text sends through JustCall
+  let r3 = await post(`/deals/${mariaDeal.id}/text`, { text: 'Sending the Parkside info now' });
+  assert.equal(r3.status, 200);
+  assert.equal(jcCalls('/texts/new').at(-1).body.body, 'Sending the Parkside info now');
+
+  // Unknown texter becomes a deal (no intro text, AI answers)
+  await jhook(sms('sms.received', 4001, '2815550123', 'do you help find apartments?', 'Incoming'));
+  await wait(250);
+  deals = await get('/deals?source=Text');
+  assert.equal(deals.length, 1);
+  assert.equal(deals[0].phone, '+12815550123');
+  const textDeal = deals[0];
+  detail = await get(`/deals/${textDeal.id}`);
+  assert.equal(detail.outbox.length, 0);
+  assert.equal(detail.texts.at(-1).sent_by, 'AI');
+  // STOP opts out
+  await jhook(sms('sms.received', 4002, '2815550123', 'STOP', 'Incoming'));
+  assert.equal((await get(`/deals/${textDeal.id}`)).deal.do_not_text, 1);
+  r3 = await post(`/deals/${textDeal.id}/text`, { text: 'hello?' });
+  assert.equal(r3.status, 400);
+  console.log('✓ new texters become deals; STOP blocks texting');
+
+  // Manual deal + stage move fires that stage's text; filters work
+  let r4 = await post('/deals', { name: 'Jordan Pike', phone: '346-555-0199', budget: '$1,100', area: 'Heights', bedrooms: '1', move_date: new Date(Date.now() + 10 * 86400e3).toISOString().slice(0, 10) });
+  const jordan = await r4.json();
+  assert.equal(jordan.created, true);
+  assert.equal((await get(`/deals/${jordan.id}`)).outbox.length, 1);
+  const tourStage = crm.stageByName('Tour scheduled');
+  await post(`/deals/${jordan.id}`, { property_name: 'Parkside Residences', tour_at: 'Sat 2 PM' }, 'PUT');
+  await post(`/deals/${jordan.id}/stage`, { stage_id: tourStage.id });
+  detail = await get(`/deals/${jordan.id}`);
+  assert.equal(detail.deal.stage.name, 'Tour scheduled');
+  assert.ok(detail.outbox.some((o) => o.body === 'You’re all set for Parkside Residences on Sat 2 PM! I’m sending the property your info so they know you’re with Rise. Let me know if anything changes.'));
+  assert.equal((await get('/deals?q=pike')).length, 1);
+  assert.equal((await get('/deals?q=346555')).length, 1);
+  assert.equal((await get('/deals?budget_max=1200')).map((d) => d.id).join(), String(jordan.id));
+  assert.equal((await get(`/deals?stage=${tourStage.id}`)).length, 1);
+  const soon = new Date().toISOString().slice(0, 10);
+  const later = new Date(Date.now() + 30 * 86400e3).toISOString().slice(0, 10);
+  assert.equal((await get(`/deals?move_from=${soon}&move_to=${later}`)).length, 1);
+  assert.equal((await get('/deals?needs_person=1')).some((d) => d.id === mariaDeal.id), true);
+  // Same phone again → same deal, not a duplicate
+  r4 = await post('/deals', { name: 'J Pike', phone: '+13465550199' });
+  assert.equal((await r4.json()).created, false);
+  console.log('✓ manual deals, stage texts and filters');
+
+  // Follow-ups: quiet for 2 days in "List sent" → one nudge, then wait for the next interval
+  await crm.flushOutbox();
+  db.run('UPDATE deals SET ai_on = 1, stage_entered_at = ?, last_outbound_at = ?, last_inbound_at = ? WHERE id = ?',
+    new Date(Date.now() - 3 * 86400e3).toISOString(), new Date(Date.now() - 2.5 * 86400e3).toISOString(), new Date(Date.now() - 3 * 86400e3).toISOString(), mariaDeal.id);
+  assert.equal(crm.queueFollowups(), 1);
+  assert.equal(crm.queueFollowups(), 0, 'not twice while one is waiting');
+  await crm.flushOutbox();
+  assert.match(jcCalls('/texts/new').at(-1).body.body, /Did any of those catch your eye/);
+  assert.equal(crm.queueFollowups(), 0, 'next one waits another interval');
+  console.log('✓ stage follow-ups');
+
+  // Business hours for automated texts
+  const cfg = require('../src/config');
+  cfg.crm.textHours = '9-20';
+  const t3am = new Date('2026-12-15T09:00:00Z'); // 3 AM Central
+  const next = crm.nextSendTime(t3am);
+  assert.equal(Number(new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', hour: 'numeric', hourCycle: 'h23' }).format(next)), 9);
+  assert.equal(crm.nextSendTime(new Date('2026-12-15T18:00:00Z')).toISOString(), '2026-12-15T18:00:00.000Z'); // noon Central
+  cfg.crm.textHours = '0-24';
+  console.log('✓ automated texts wait for business hours');
+
+  // Unpaid invoice after 6 months → Collections + Slack
+  await post(`/deals/${jordan.id}`, { unit_number: '1204', rent: '1450', commission_rate: '50', invoice_number: 'R-1001', invoice_amount: '725', invoice_sent_at: new Date(Date.now() - 200 * 86400e3).toISOString().slice(0, 10) }, 'PUT');
+  assert.equal(await crm.checkCollections(), 1);
+  assert.equal(await crm.checkCollections(), 0);
+  detail = await get(`/deals/${jordan.id}`);
+  assert.equal(detail.deal.stage.name, 'Collections');
+  assert.equal(detail.deal.rent, 1450);
+  assert.ok(calls.find((c) => c.host === 'slack' && /Send to collections/.test(c.body.text) && /R-1001/.test(c.body.text)));
+  console.log('✓ 6-month unpaid invoices go to Collections');
+
+  // Won / lost, sync from JustCall, stage editing, Airtable lookup
+  r4 = await post(`/deals/${textDeal.id}/status`, { status: 'lost', reason: 'Not moving' });
+  assert.equal((await r4.json()).status, 'lost');
+  const synced = await get(`/deals/${mariaDeal.id}?sync=1`);
+  assert.ok(synced.texts.some((t) => t.body === 'old text from before'));
+  assert.ok(!synced.texts.some((t) => t.body === 'other line'));
+  r4 = await post('/stages', { name: 'Guest card sent', auto_text: '', followup_days: 0 });
+  const gs = await r4.json();
+  r4 = await post(`/stages/${gs.id}`, { name: 'Guest card sent', position: 3.5 }, 'PUT');
+  assert.equal((await r4.json()).position, 3.5);
+  const found = await get('/airtable/search?q=montrose');
+  assert.equal(found[0].fields.Name, 'The Montrose Lofts');
+  const airtable = require('../src/airtable');
+  assert.match(airtable.describe((await airtable.search('parkside downtown'))[0]), /Special: 2 months free/);
+  console.log('✓ won/lost, JustCall history sync, stage editing, Airtable lookup');
 
   // Keyword CRUD
   r = await post('/rules', { name: 'Townhome', keywords: 'TOWNHOME, TH', comment_replies: 'DM’d you!\nCheck DMs', dm_text: 'Hi {first_name}!', on_comments: true, on_dms: false });

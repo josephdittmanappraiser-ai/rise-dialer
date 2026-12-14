@@ -67,3 +67,43 @@ code { background: #f2f2ef; padding: 2px 6px; border-radius: 6px; font-size: 13p
   .thread { height: calc(100vh - 120px); }
   .msg { max-width: 88%; }
 }
+
+/* ---- CRM ---- */
+section.tab.wide { max-width: none; }
+.small { font-size: 12.5px; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.seg button { background: #fff; color: var(--muted); border-radius: 0; padding: 6px 12px; }
+.seg button.on { background: var(--ink); color: #fff; }
+.filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 6px 0 12px; }
+.filters input, .filters select { width: auto; margin: 0; padding: 6px 8px; font-size: 14px; }
+.filters input[name=q] { min-width: 220px; }
+.filters input[name=budget_max] { width: 120px; }
+.filters input[name=area] { width: 110px; }
+.filters input[name=beds] { width: 70px; }
+.board { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 12px; align-items: flex-start; }
+.col { flex: 0 0 260px; background: #efefec; border-radius: 12px; padding: 8px; max-height: calc(100vh - 210px); display: flex; flex-direction: column; }
+.col.over { outline: 2px dashed var(--accent); }
+.colhead { display: flex; justify-content: space-between; padding: 4px 6px 8px; font-size: 14px; }
+.cards { overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+.dcard { display: block; background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; color: inherit; text-decoration: none; cursor: grab; }
+.dcard:hover { border-color: #d8c3d6; }
+.dcard .top { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }
+.dcard .snip, td.snip { color: var(--muted); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 260px; }
+tr.click { cursor: pointer; } tr.click:hover { background: #faf5f9; }
+.dealhead { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; flex-wrap: wrap; margin: 12px 0; }
+.dealhead select { width: auto; margin: 0; }
+button.call { background: var(--ok); }
+.dealgrid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; align-items: start; }
+.fgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 0 12px; }
+h3 { font-size: 15px; margin: 6px 0 10px; }
+.textcol { display: flex; flex-direction: column; height: calc(100vh - 150px); position: sticky; top: 60px; padding: 12px; }
+.textcol .msgs { flex: 1; padding: 10px 2px; }
+.textcol .compose { padding: 10px 0 0; }
+.queued { border-top: 1px solid var(--line); padding: 6px 0; color: var(--warn); }
+.acts { max-height: 300px; overflow-y: auto; margin-top: 8px; }
+.act { padding: 4px 0; border-bottom: 1px solid #f1f1ee; font-size: 13.5px; }
+@media (max-width: 860px) {
+  .dealgrid { grid-template-columns: 1fr; }
+  .textcol { height: 70vh; position: static; order: -1; }
+  .col { flex-basis: 82vw; }
+}

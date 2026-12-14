@@ -7,6 +7,10 @@ const ig = require('./instagram');
 const ai = require('./ai');
 const bot = require('./bot');
 const pipedrive = require('./pipedrive');
+const crm = require('./crm');
+const smsAi = require('./sms-ai');
+const jc = require('./justcall');
+const airtable = require('./airtable');
 
 const randomToken = (n = 24) => crypto.randomBytes(n).toString('base64url');
 if (!getSetting('verify_token')) setSetting('verify_token', config.instagram.verifyToken || randomToken(18));
@@ -16,6 +20,12 @@ if (config.instagram.accessToken && !getSetting('ig_token') && !getSetting('ig_u
   ig.saveToken(config.instagram.accessToken).then((i) => console.log(`[instagram] Using pasted token for @${i.username}`))
     .catch((e) => console.warn('[instagram] Pasted token not usable yet:', e.message));
 }
+
+crm.seedStages();
+crm.setNotifier(bot.notifySlack);
+crm.setInboundHandler((dealId) => smsAi.scheduleReply(dealId, bot.notifySlack));
+if (config.justcall.webhookToken) setSetting('justcall_webhook_token', config.justcall.webhookToken);
+if (!getSetting('justcall_webhook_token')) setSetting('justcall_webhook_token', randomToken(18));
 
 // Starter keyword workflows (edit or delete them on the Keywords page).
 if (!getSetting('seeded_rules_v1')) {
@@ -73,6 +83,15 @@ app.post('/webhook', express.raw({ type: '*/*', limit: '2mb' }), (req, res) => {
   try { body = JSON.parse(raw.toString('utf8')); } catch { return; }
   setSetting('last_webhook_at', new Date().toISOString());
   bot.handleWebhook(body).catch((e) => console.error('[webhook]', e));
+});
+
+// ---- JustCall webhook (texts in/out on the apartment line) -----------------
+// JustCall → Settings → Webhooks: add this URL for "SMS Received", "SMS Sent" and "SMS Status Updated".
+app.post('/justcall/webhook/:token', express.json({ limit: '1mb' }), (req, res) => {
+  if (!same(req.params.token, getSetting('justcall_webhook_token') || '')) return res.sendStatus(401);
+  res.json({ ok: true });
+  setSetting('last_justcall_webhook_at', new Date().toISOString());
+  crm.handleJustCall(req.body || {}).catch((e) => console.error('[justcall]', e));
 });
 
 // ---- connect Instagram -----------------------------------------------------
@@ -232,12 +251,135 @@ api.post('/leads/:id/pipedrive', async (req, res) => {
 });
 api.get('/comments', (req, res) => res.json(all('SELECT * FROM comments ORDER BY created_at DESC LIMIT 200')));
 
+// ---- CRM -----------------------------------------------------------------
+const dealOut = (d) => d && { ...d, stage: crm.stageById(d.stage_id) || null, dialer_url: d.phone ? jc.dialerUrl(d.phone) : null };
+api.get('/crm/status', (req, res) => res.json({
+  justcall: jc.isConfigured(), justcallNumbers: config.justcall.numbers,
+  justcallWebhookUrl: `${config.publicUrl}/justcall/webhook/${getSetting('justcall_webhook_token')}`,
+  lastJustcallWebhookAt: getSetting('last_justcall_webhook_at'),
+  airtable: airtable.isConfigured(), smsModel: config.crm.smsModel, textHours: config.crm.textHours,
+}));
+api.get('/stages', (req, res) => res.json(crm.listStages()));
+api.post('/stages', (req, res) => {
+  const b = req.body || {};
+  const pos = (get('SELECT MAX(position) AS m FROM stages') || {}).m ?? -1;
+  const r = run('INSERT INTO stages (name, position, auto_text, followup_days, followup_text, max_followups, is_won) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    String(b.name || 'New stage'), pos + 1, b.auto_text || '', Number(b.followup_days) || 0, b.followup_text || '', Number(b.max_followups) || 0, b.is_won ? 1 : 0);
+  res.json(crm.stageById(Number(r.lastInsertRowid)));
+});
+api.put('/stages/:id', (req, res) => {
+  const b = req.body || {};
+  const s = crm.stageById(Number(req.params.id));
+  if (!s) return res.status(404).json({ error: 'Not found' });
+  run('UPDATE stages SET name = ?, position = ?, auto_text = ?, followup_days = ?, followup_text = ?, max_followups = ?, is_won = ? WHERE id = ?',
+    b.name ?? s.name, b.position ?? s.position, b.auto_text ?? s.auto_text, b.followup_days !== undefined ? Number(b.followup_days) || 0 : s.followup_days,
+    b.followup_text ?? s.followup_text, b.max_followups !== undefined ? Number(b.max_followups) || 0 : s.max_followups, b.is_won !== undefined ? (b.is_won ? 1 : 0) : s.is_won, s.id);
+  res.json(crm.stageById(s.id));
+});
+api.delete('/stages/:id', (req, res) => {
+  const id = Number(req.params.id);
+  if (get('SELECT 1 FROM deals WHERE stage_id = ? LIMIT 1', id)) return res.status(400).json({ error: 'Move the deals out of this stage first.' });
+  run('DELETE FROM stages WHERE id = ?', id);
+  res.json({ ok: true });
+});
+
+// Filters: q (name/phone/notes), stage, status, source, area, budget_max, beds, move_from, move_to, followup_due, unread
+api.get('/deals', (req, res) => {
+  const q = req.query;
+  const where = [];
+  const args = [];
+  const status = q.status || 'open';
+  if (status !== 'all') { where.push('d.status = ?'); args.push(status); }
+  if (q.stage) { where.push('d.stage_id = ?'); args.push(Number(q.stage)); }
+  if (q.source) { where.push('d.source = ?'); args.push(q.source); }
+  if (q.q) {
+    const like = `%${String(q.q).trim()}%`;
+    const digits = String(q.q).replace(/\D/g, '');
+    where.push(`(d.name LIKE ? OR d.notes LIKE ? OR d.property_name LIKE ? OR d.email LIKE ?${digits.length >= 3 ? ' OR d.phone LIKE ?' : ''})`);
+    args.push(like, like, like, like); if (digits.length >= 3) args.push(`%${digits}%`);
+  }
+  if (q.area) { where.push('d.area LIKE ?'); args.push(`%${q.area}%`); }
+  if (q.beds) { where.push('d.bedrooms LIKE ?'); args.push(`%${q.beds}%`); }
+  if (q.unread === '1') where.push('d.unread > 0');
+  if (q.needs_person === '1') where.push("d.ai_on = 0 AND d.status = 'open'");
+  if (q.waiting === '1') where.push('d.last_inbound_at > COALESCE(d.last_outbound_at, \'\')');
+  let rows = all(`SELECT d.*, (SELECT body FROM texts t WHERE t.deal_id = d.id ORDER BY t.id DESC LIMIT 1) AS last_text,
+      (SELECT created_at FROM texts t WHERE t.deal_id = d.id ORDER BY t.id DESC LIMIT 1) AS last_text_at
+    FROM deals d ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY COALESCE(last_text_at, d.updated_at) DESC LIMIT 1000`, ...args);
+  const money = (s) => { const m = String(s || '').replace(/,/g, '').match(/\d{3,5}/g); return m ? Math.max(...m.map(Number)) : null; };
+  if (q.budget_max) rows = rows.filter((d) => { const b = money(d.budget); return b !== null && b <= Number(q.budget_max); });
+  if (q.budget_min) rows = rows.filter((d) => { const b = money(d.budget); return b !== null && b >= Number(q.budget_min); });
+  const asDate = (s) => { const t = Date.parse(s); return Number.isNaN(t) ? null : t; };
+  if (q.move_from) rows = rows.filter((d) => { const t = asDate(d.move_date); return t !== null && t >= Date.parse(q.move_from); });
+  if (q.move_to) rows = rows.filter((d) => { const t = asDate(d.move_date); return t !== null && t <= Date.parse(q.move_to) + 86400e3; });
+  res.json(rows.map(dealOut));
+});
+api.post('/deals', (req, res) => {
+  try {
+    const b = req.body || {};
+    const { deal, created } = crm.createDeal({ source: 'Manual', ...b }, { stageId: b.stage_id ? Number(b.stage_id) : undefined, sendAutoText: b.send_auto_text !== false });
+    res.json({ ...dealOut(deal), created });
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+api.get('/deals/:id', async (req, res) => {
+  const id = Number(req.params.id);
+  const d = crm.dealById(id);
+  if (!d) return res.status(404).json({ error: 'Not found' });
+  if (req.query.sync === '1') { try { await crm.syncTexts(id); } catch (e) { console.warn('[sync]', e.message); } }
+  run('UPDATE deals SET unread = 0 WHERE id = ?', id);
+  res.json({
+    deal: dealOut(crm.dealById(id)),
+    texts: all('SELECT * FROM texts WHERE deal_id = ? ORDER BY created_at, id', id),
+    activities: all('SELECT * FROM activities WHERE deal_id = ? ORDER BY id DESC LIMIT 100', id),
+    outbox: all('SELECT * FROM outbox WHERE deal_id = ? AND sent_at IS NULL AND error IS NULL ORDER BY send_after', id),
+    instagram: d.ig_conversation_id ? all('SELECT direction, sent_by, text, created_at FROM messages WHERE conversation_id = ? ORDER BY id', d.ig_conversation_id) : [],
+  });
+});
+api.put('/deals/:id', (req, res) => {
+  try { res.json(dealOut(crm.updateDeal(Number(req.params.id), req.body || {}))); }
+  catch (e) { res.status(400).json({ error: e.message }); }
+});
+api.post('/deals/:id/stage', (req, res) => {
+  try { res.json(dealOut(crm.moveStage(Number(req.params.id), Number(req.body.stage_id), { sendAutoText: req.body.send_auto_text !== false }))); }
+  catch (e) { res.status(400).json({ error: e.message }); }
+});
+api.post('/deals/:id/status', (req, res) => {
+  try { res.json(dealOut(crm.setStatus(Number(req.params.id), req.body.status, req.body.reason))); }
+  catch (e) { res.status(400).json({ error: e.message }); }
+});
+api.post('/deals/:id/text', async (req, res) => {
+  const id = Number(req.params.id);
+  try {
+    await crm.sendNow(id, String(req.body.text || '').trim(), 'team');
+    if (req.body.pause_ai !== false) run('UPDATE deals SET ai_on = 0 WHERE id = ?', id);
+    res.json({ ok: true });
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+api.post('/deals/:id/note', (req, res) => { crm.activity(Number(req.params.id), 'note', String(req.body.text || '')); res.json({ ok: true }); });
+api.post('/deals/:id/call', (req, res) => { crm.activity(Number(req.params.id), 'call', 'Opened in JustCall dialer'); res.json({ ok: true }); });
+api.delete('/outbox/:id', (req, res) => { run("UPDATE outbox SET error = 'cancelled' WHERE id = ? AND sent_at IS NULL", Number(req.params.id)); res.json({ ok: true }); });
+api.get('/crm/settings', (req, res) => res.json({ sms_instructions: getSetting('sms_instructions') || smsAi.DEFAULT_SMS_INSTRUCTIONS }));
+api.put('/crm/settings', (req, res) => {
+  const t = String((req.body || {}).sms_instructions || '');
+  setSetting('sms_instructions', t.trim() === smsAi.DEFAULT_SMS_INSTRUCTIONS.trim() ? '' : t);
+  res.json({ ok: true });
+});
+api.get('/airtable/search', async (req, res) => {
+  if (!airtable.isConfigured()) return res.status(400).json({ error: 'Set AIRTABLE_TOKEN, AIRTABLE_BASE_ID and AIRTABLE_TABLE in Railway.' });
+  try { res.json((await airtable.search(req.query.q, 10)).map((r) => ({ id: r.id, fields: r.fields }))); }
+  catch (e) { res.status(400).json({ error: e.message }); }
+});
+
 app.use('/api', api);
 app.use(express.static(path.join(__dirname, '..', 'public'), { extensions: ['html'] }));
 app.get('*splat', (req, res) => res.sendFile(path.join(__dirname, '..', 'public', 'index.html')));
 
-// Background jobs: follow-up nudges every 5 minutes, token refresh daily.
+// Background jobs: Instagram follow-ups every 5 minutes; pipeline texts every minute; token refresh daily.
 setInterval(() => bot.runFollowups().catch((e) => console.warn('[follow-up]', e.message)), 5 * 60e3).unref();
+setInterval(async () => {
+  try { crm.queueFollowups(); await crm.flushOutbox(); } catch (e) { console.warn('[crm]', e.message); }
+}, 60e3).unref();
+setInterval(() => crm.checkCollections().catch((e) => console.warn('[collections]', e.message)), 6 * 3600e3).unref();
 const refresh = () => ig.refreshTokenIfDue().then((r) => r && console.log('[instagram] Token refreshed')).catch((e) => console.warn('[instagram] Token refresh failed:', e.message));
 setInterval(refresh, 24 * 3600e3).unref();
 setTimeout(refresh, 60e3).unref();

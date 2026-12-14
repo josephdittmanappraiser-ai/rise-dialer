@@ -39,6 +39,32 @@ module.exports = {
     ownerId: env.PIPEDRIVE_OWNER_ID || '',
   },
 
+  // Texting + calling for the CRM goes through JustCall.
+  justcall: {
+    apiKey: env.JUSTCALL_API_KEY || '',
+    apiSecret: env.JUSTCALL_API_SECRET || '',
+    apiBase: (env.JUSTCALL_API_BASE || 'https://api.justcall.io/v2.1').replace(/\/$/, ''),
+    // The apartment line(s). Automated texts go out from the first; texts on any of them are logged.
+    numbers: String(env.JUSTCALL_NUMBERS || env.JUSTCALL_NUMBER || '').split(',').map((s) => s.trim()).filter(Boolean),
+    webhookToken: env.JUSTCALL_WEBHOOK_TOKEN || '',
+  },
+
+  // Property / deal list the AI looks things up in.
+  airtable: {
+    token: env.AIRTABLE_TOKEN || '',
+    baseId: env.AIRTABLE_BASE_ID || '',
+    table: env.AIRTABLE_TABLE || '',
+    view: env.AIRTABLE_VIEW || '',
+    apiBase: (env.AIRTABLE_API_BASE || 'https://api.airtable.com/v0').replace(/\/$/, ''),
+  },
+
+  crm: {
+    smsModel: env.AI_SMS_MODEL || 'claude-haiku-5-5',
+    textHours: env.TEXT_HOURS || '9-20',         // automated texts only go out between these hours (Central)
+    autoCreateFromText: !['0', 'false', 'no', 'off'].includes(String(env.AUTO_CREATE_FROM_TEXT || '').toLowerCase()),
+    aiReplyDelayMs: num(env.SMS_REPLY_DELAY_MS, 20000), // wait for people who send several short texts
+  },
+
   slackWebhookUrl: env.SLACK_WEBHOOK_URL || '',
 
   admin: {

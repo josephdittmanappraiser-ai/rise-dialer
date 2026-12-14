@@ -4,6 +4,7 @@ const { all, get, run, getSetting } = require('./db');
 const ig = require('./instagram');
 const ai = require('./ai');
 const pipedrive = require('./pipedrive');
+const crm = require('./crm');
 
 const WINDOW_MS = 24 * 3600e3;          // Instagram's messaging window after the person's last message
 const OPT_OUT = /^\s*(stop|unsubscribe|leave me alone|not interested|no thanks|remove me)\s*[.!]*\s*$/i;
@@ -101,7 +102,7 @@ async function saveLead(convo, fields) {
   run(`UPDATE leads SET ${keys.map((k) => `${k} = ?`).join(', ')}, updated_at = ? WHERE id = ?`, ...keys.map((k) => clean[k]), now(), lead.id);
   if (clean.name && !convo.name) run('UPDATE conversations SET name = ? WHERE id = ?', clean.name, convo.id);
   lead = leadFor(convo.id);
-  if (!lead.qualified && lead.phone && (lead.move_date || lead.area || lead.budget || lead.bedrooms)) {
+  if (!lead.qualified && lead.phone) {
     run('UPDATE leads SET qualified = 1 WHERE id = ?', lead.id);
     lead = leadFor(convo.id);
     await onQualified(convo, lead);
@@ -113,14 +114,25 @@ async function onQualified(convo, lead) {
   const who = convo.username ? `@${convo.username}` : convo.ig_user_id;
   const bits = [lead.name, lead.phone, lead.move_date && `moving ${lead.move_date}`, lead.budget && `budget ${lead.budget}`, lead.bedrooms && `${lead.bedrooms} bed`, lead.area].filter(Boolean);
   let pdNote = '';
+  // Everything after Instagram happens by text: the lead goes straight into the pipeline,
+  // and the first stage's intro text goes out through JustCall.
+  try {
+    const { deal, created } = crm.createDeal({
+      name: lead.name || convo.name, phone: lead.phone, email: lead.email, move_date: lead.move_date, budget: lead.budget,
+      bedrooms: lead.bedrooms, area: lead.area, notes: [lead.notes, convo.username ? `Instagram @${convo.username}` : ''].filter(Boolean).join('; '),
+      source: 'Instagram',
+    });
+    run('UPDATE deals SET ig_conversation_id = COALESCE(ig_conversation_id, ?) WHERE id = ?', convo.id, deal.id);
+    pdNote += created ? ` — added to the pipeline (deal #${deal.id})` : ` — matched existing deal #${deal.id}`;
+  } catch (e) { pdNote += ` — pipeline failed: ${e.message}`; }
   if (pipedrive.isConfigured()) {
     try {
       const ref = await pipedrive.pushLead(lead, convo);
       run('UPDATE leads SET pipedrive_ref = ?, pipedrive_error = NULL WHERE id = ?', ref, lead.id);
-      pdNote = ` — added to Pipedrive (${ref.replace(':', ' ')})`;
+      pdNote += ` — added to Pipedrive (${ref.replace(':', ' ')})`;
     } catch (e) {
       run('UPDATE leads SET pipedrive_error = ? WHERE id = ?', e.message, lead.id);
-      pdNote = ` — Pipedrive failed: ${e.message}`;
+      pdNote += ` — Pipedrive failed: ${e.message}`;
     }
   }
   await notifySlack(`:house: *New Instagram lead* ${who}: ${bits.join(' · ')}${pdNote}\n${config.publicUrl}/#c${convo.id}`);
