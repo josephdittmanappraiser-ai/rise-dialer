@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Rise Instagram DMs</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div id="login" class="login hidden">
+    <form id="loginForm" class="card">
+      <h1>Rise Instagram DMs</h1>
+      <label>Email<input name="email" type="email" autocomplete="username" required></label>
+      <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+      <button type="submit">Log in</button>
+      <p class="error" id="loginError"></p>
+    </form>
+  </div>
+
+  <div id="app" class="hidden">
+    <header>
+      <strong id="brand">Rise Instagram DMs</strong>
+      <nav>
+        <a href="#inbox" data-tab="inbox">Inbox</a>
+        <a href="#keywords" data-tab="keywords">Keywords</a>
+        <a href="#leads" data-tab="leads">Leads</a>
+        <a href="#comments" data-tab="comments">Comments</a>
+        <a href="#settings" data-tab="settings">Settings</a>
+      </nav>
+      <button class="link" id="logout">Log out</button>
+    </header>
+    <div id="banner" class="banner hidden"></div>
+
+    <section id="tab-inbox" class="tab">
+      <div class="inbox">
+        <div class="list" id="convoList"></div>
+        <div class="thread" id="thread"><p class="muted pad">Pick a conversation.</p></div>
+      </div>
+    </section>
+
+    <section id="tab-keywords" class="tab">
+      <div class="toolbar"><h2>Keyword workflows</h2><button id="newRule">+ New keyword</button></div>
+      <p class="muted">When someone comments or DMs a keyword, they get the public reply and first DM below, then Claude takes over the conversation using the post details you give it.</p>
+      <div id="rules"></div>
+    </section>
+
+    <section id="tab-leads" class="tab">
+      <h2>Leads</h2>
+      <div class="tablewrap"><table id="leadsTable"></table></div>
+    </section>
+
+    <section id="tab-comments" class="tab">
+      <h2>Recent comments</h2>
+      <div class="tablewrap"><table id="commentsTable"></table></div>
+    </section>
+
+    <section id="tab-settings" class="tab">
+      <h2>Connection</h2>
+      <div class="card" id="statusCard"></div>
+      <h2>AI assistant</h2>
+      <form class="card" id="settingsForm">
+        <label>Instructions for Claude
+          <textarea name="ai_instructions" rows="16"></textarea>
+        </label>
+        <div class="row">
+          <label>Follow up after (hours, 0 = off)<input name="followup_hours" type="number" min="0" max="23"></label>
+        </div>
+        <label>Follow-up message (sent once if they go quiet, inside Instagram's 24-hour window)
+          <textarea name="followup_text" rows="3"></textarea>
+        </label>
+        <button type="submit">Save</button> <span class="muted" id="settingsSaved"></span>
+      </form>
+    </section>
+  </div>
+
+  <template id="ruleTpl">
+    <form class="card rule">
+      <div class="row">
+        <label class="grow">Name<input name="name" required></label>
+        <label class="check"><input type="checkbox" name="active"> On</label>
+      </div>
+      <label>Keywords (comma separated, any case)<input name="keywords" placeholder="LOFT, LOFTS"></label>
+      <div class="row">
+        <label class="check"><input type="checkbox" name="on_comments"> Comments</label>
+        <label class="check"><input type="checkbox" name="on_dms"> DMs</label>
+      </div>
+      <label>Public comment replies (one per line, one is picked at random; blank = no public reply)
+        <textarea name="comment_replies" rows="3"></textarea></label>
+      <label>First DM ({first_name} and {username} are filled in)
+        <textarea name="dm_text" rows="3"></textarea></label>
+      <label>What Claude should know about this post / listing
+        <textarea name="ai_context" rows="3" placeholder="Unit, building, price range, specials, link to send…"></textarea></label>
+      <label>Only these post IDs (comma separated, blank = every post)<input name="media_ids"></label>
+      <div class="row">
+        <button type="submit">Save</button>
+        <button type="button" class="danger" data-delete>Delete</button>
+        <span class="muted" data-saved></span>
+      </div>
+    </form>
+  </template>
+
+  <script src="/app.js"></script>
+</body>
+</html>
