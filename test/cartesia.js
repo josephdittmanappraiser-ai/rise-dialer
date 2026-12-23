@@ -17,6 +17,7 @@ Object.assign(process.env, {
   AI_CALL_HOURS: '0-24',
   ADMIN_EMAIL: 'joseph@test.com', ADMIN_PASSWORD: 'password123', ADMIN_NAME: 'Joseph Dittman',
   AI_VOICE_PROVIDER: 'cartesia', CARTESIA_API_KEY: 'sk_car_test', CARTESIA_BASE_URL: `ws://localhost:${FAKE_CARTESIA_PORT}`, CARTESIA_SPEED: '1.1', CARTESIA_EMOTION: 'happy',
+  AI_VOICEMAIL_QUIET_MS: '900', AI_HELLO_WAIT_MS: '700',
 });
 
 // ---------- fake Claude ----------
@@ -279,6 +280,87 @@ function twilioStream(callSid, params, { echoMarks = true } = {}) {
   assert.ok(said5.includes('bye')); ok('a silent end_call is bounced back until she says goodbye');
   const nudge = aiRequests.filter((r) => r.stream).pop().messages.flatMap((m) => Array.isArray(m.content) ? m.content : []).find((b) => b.type === 'tool_result' && String(b.content).startsWith('Not hung up yet'));
   assert.ok(nudge); ok('Claude is told why the hang-up was refused');
+
+  console.log('Outbound calls — voicemail');
+  const svc = require('../src/services');
+  const VM = "Hi, this is Joseph Dittman's office about claim one two three. Please call eight three two, five zero three, five eight six six.";
+  const vmTool = { text: '', tool: { name: 'leave_voicemail', input: { message: VM } } };
+  let n = 0;
+  async function outbound(script, opts) {
+    aiScript = script;
+    const sid = 'CAout' + (++n);
+    const row = svc.createCallRow({ direction: 'outbound', kind: 'ai', from_number: '+12545550199', to_number: '+1713555016' + n, our_number: '+12545550199', other_number: '+1713555016' + n, ai_agent_id: 1, ai_context: 'Ask about the supplement.', status: 'queued', call_sid: sid });
+    const from = cart.ttsReqs.length; const aiFrom = aiRequests.length;
+    const st = twilioStream(sid, { key, callId: String(row.id), greet: '0' }, opts);
+    await st.ready;
+    await sleep(120);
+    return { s: st, id: row.id, sid, said: () => cart.ttsReqs.slice(from).map((r) => r.transcript || '').join(''), ai: () => aiRequests.slice(aiFrom).filter((r) => r.stream), hungUp: () => redirects.some((r) => r.sid === sid), row: () => svc.getCall(row.id), amd: (v) => hook(`/twilio/voice/amd?callId=${row.id}`, { CallSid: sid, AnsweredBy: v }) };
+  }
+
+  let c = await outbound([vmTool]);
+  for (let i = 0; i < 6; i++) { sttSay({ type: 'turn.update', transcript: 'You have reached the voicemail of' }); await sleep(250); }
+  assert.equal(c.said(), ''); assert.equal(c.ai().length, 0); ok('stays silent through a long greeting');
+  sttSay({ type: 'turn.end', transcript: 'You have reached the voicemail of Silvia. Leave a message after the tone.' });
+  await until(() => c.ai().length === 1);
+  await sleep(300);
+  assert.equal(c.said(), ''); ok('knows it is voicemail but waits for the beep');
+  assert.equal((await c.amd('machine_end_beep')).status, 204);
+  await until(() => c.said().includes(VM)); ok('leaves the whole message right after the beep');
+  await until(c.hungUp, 4000); await until(() => c.s.closed); await sleep(200);
+  assert.equal(c.row().result.status, 'left_voicemail'); assert.ok(c.row().result.notes.includes('after the beep')); assert.equal(c.row().outcome, 'Left voicemail'); ok('records "left voicemail" once it has played');
+  assert.ok(c.row().transcript.some((t) => t.role === 'agent' && t.text === VM)); ok('the message is in the transcript');
+
+  c = await outbound([vmTool], { echoMarks: false });
+  sttSay({ type: 'turn.end', transcript: 'Voicemail of Dennis. Leave a message.' });
+  await until(() => c.ai().length === 1);
+  await c.amd('machine_end_beep');
+  await until(() => c.said().includes(VM));
+  sttSay({ type: 'turn.update', transcript: 'noise' });
+  await sleep(1200);
+  assert.equal(c.hungUp(), false); assert.equal(c.s.clears, 0); ok('does not hang up or get cut off while the message is still playing');
+  assert.equal(c.row().result, null); c.s.ws.close(); await sleep(300);
+  assert.equal(c.row().outcome, 'Voicemail cut off before the end'); assert.equal(c.row().result, null); ok('a cut-off message is not recorded as left');
+
+  c = await outbound([vmTool]);
+  sttSay({ type: 'turn.end', transcript: 'Thank you for your membership.' });
+  await until(() => c.ai().length === 1);
+  await sleep(500); assert.equal(c.said(), '');
+  sttSay({ type: 'turn.end', transcript: 'Please leave a message after the tone.' });
+  await sleep(600); assert.equal(c.said(), ''); ok('more greeting restarts the wait');
+  await until(() => c.said().includes(VM)); ok('no beep detected: leaves the message once the line goes quiet');
+  await sleep(100);
+  sttSay({ type: 'turn.update', transcript: 'At the tone' });
+  await sleep(100);
+  await c.amd('machine_end_beep');
+  await until(() => c.said().split(VM).length === 3); ok('started too soon: stops, then says it all again after the beep');
+  await until(c.hungUp, 4000); await sleep(200);
+  assert.equal(c.row().transcript.filter((t) => t.role === 'agent').length, 1); ok('one message in the log');
+
+  c = await outbound([
+    { text: '', tool: { name: 'record_result', input: { status: 'left_voicemail' } } },
+    { text: '', tool: { name: 'end_call', input: { outcome: 'Left voicemail' } } }, vmTool]);
+  sttSay({ type: 'turn.end', transcript: 'You have reached the voicemail of Mark.' });
+  await until(() => c.ai().length === 3);
+  assert.equal(c.hungUp(), false); assert.equal(c.row().result, null); ok('cannot claim a voicemail it did not leave');
+  await c.amd('machine_end_beep'); await until(c.hungUp, 4000); ok('leaves it properly instead');
+
+  c = await outbound([vmTool]);
+  sttSay({ type: 'turn.end', transcript: 'Voicemail of Pat.' });
+  await until(() => c.ai().length === 1);
+  sttSay({ type: 'turn.end', transcript: 'The mailbox is full and cannot accept any messages at this time.' });
+  await until(c.hungUp, 4000); await until(() => c.s.closed); await sleep(200);
+  assert.equal(c.said(), ''); assert.equal(c.row().outcome, 'Mailbox full, no message left'); ok('full mailbox: hangs up and says so');
+
+  console.log('Outbound calls — people and menus');
+  c = await outbound([{ text: 'Hi, this is Rise Public Adjusting, calling about the supplement.' }, { text: '' }]);
+  sttSay({ type: 'turn.end', transcript: 'Hello?' });
+  await until(() => c.said().includes('supplement')); ok('answers a person who says hello');
+  await c.amd('machine_end_silence'); await sleep(200);
+  assert.equal(c.ai().length, 1); ok('a wrong "machine" guess does not interrupt a real conversation');
+  c.s.ws.close(); await sleep(200);
+  c = await outbound([{ text: 'Hi, this is Rise Public Adjusting.' }]);
+  await until(() => c.said().includes('Rise Public'), 2500); ok('speaks first if nobody says anything');
+  c.s.ws.close(); await sleep(200);
 
   console.log('Cartesia voice — transcript stays clean when cut off');
   const { spoken } = require('../src/ai/agent');

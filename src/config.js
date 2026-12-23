@@ -34,6 +34,12 @@ module.exports = {
     // Outbound AI calls are only placed inside this window (24-hour clock, in TZ_DISPLAY time).
     // TCPA calling hours are 8 AM–9 PM in the called person's local time.
     callHours: env.AI_CALL_HOURS || '8-21',
+    // Voicemail: Twilio listens for the beep on outbound AI calls (small per-call fee).
+    detectBeep: bool(env.AI_DETECT_BEEP, true),
+    // No beep heard? Leave the message once the greeting has been quiet this long.
+    voicemailQuietMs: Number(env.AI_VOICEMAIL_QUIET_MS || 5000),
+    // Outbound calls let the other side speak first, for up to this long.
+    helloWaitMs: Number(env.AI_HELLO_WAIT_MS || 2500),
   },
 
   cartesia: {

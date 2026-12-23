@@ -132,6 +132,7 @@ class CartesiaBridge {
       send: (s) => self.fromSession(safeJson(s, {})),
       close: () => self.finish({ reason: 'hangup' }),
     });
+    this.session.hearsSpeech = true; // we pass on speech as it happens, not only finished sentences
   }
 
   // ---- Twilio Media Stream events ----
@@ -179,8 +180,9 @@ class CartesiaBridge {
     if (!ev || this.closed) return;
     if (ev.type === 'error') { console.warn('[cartesia stt]', ev.message || (ev.error && ev.error.message) || ev); return; }
     const text = (ev.transcript || '').trim();
+    if ((ev.type === 'turn.update' || ev.type === 'turn.end') && text) this.session.onSpeech();
     // The caller started talking over Paige: stop her (like ConversationRelay's interruptible="any").
-    if ((ev.type === 'turn.update' || ev.type === 'turn.end') && text && this.isSpeaking()) this.bargeIn();
+    if ((ev.type === 'turn.update' || ev.type === 'turn.end') && text && this.isSpeaking() && this.session.vm !== 'speaking') this.bargeIn();
     if (ev.type === 'turn.end' && text) this.toSession({ type: 'prompt', voicePrompt: text, last: true });
   }
 
@@ -189,7 +191,8 @@ class CartesiaBridge {
     if (!msg || this.closed) return;
     if (msg.type === 'text') return this.speak(msg.token || '', msg.last !== false);
     if (msg.type === 'sendDigits') return this.playAudio(dtmfAudio(msg.digits));
-    if (msg.type === 'end') return this.finish(safeJson(msg.handoffData || '{}', {}));
+    if (msg.type === 'stopSpeaking') return this.bargeIn();
+    if (msg.type === 'end') return this.finish(safeJson(msg.handoffData || '{}', {}), msg.maxWaitMs);
   }
 
   speak(token, last) {
@@ -292,7 +295,7 @@ class CartesiaBridge {
   }
 
   // The AI hung up or wants a person: let the goodbye finish playing, then send the call on.
-  finish(handoff) {
+  finish(handoff, maxWaitMs = 15000) {
     if (this.ending || this.closed) return;
     this.ending = handoff || { reason: 'hangup' };
     let done = false;
@@ -306,8 +309,13 @@ class CartesiaBridge {
       redirect.catch((e) => console.warn('[cartesia bridge] redirect failed:', e.message))
         .finally(() => { try { this.tws.close(); } catch {} });
     };
-    this._onDrained = go;
-    setTimeout(go, 15000); // never keep someone waiting on a stuck goodbye
+    // A short pause after the last word, so the end of a voicemail isn't clipped.
+    this._onDrained = () => {
+      if (this.session.vm !== 'speaking') return go();
+      if (!this.closed) this.session.onPlayed();
+      setTimeout(go, 400);
+    };
+    setTimeout(go, maxWaitMs); // never keep someone waiting on a stuck goodbye
     this.checkDrained();
   }
 

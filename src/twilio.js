@@ -129,6 +129,11 @@ async function startAiCall({ from, to, callId }) {
     url: url(`/twilio/voice/ai-outbound?callId=${callId}`), method: 'POST',
     statusCallback: url('/twilio/voice/status'), statusCallbackMethod: 'POST',
     statusCallbackEvent: ['initiated', 'ringing', 'answered', 'completed'],
+    // Listens in the background and tells us when the voicemail beep sounds; the AI is connected meanwhile.
+    ...(config.ai.detectBeep ? {
+      machineDetection: 'DetectMessageEnd', machineDetectionTimeout: 59, asyncAmd: 'true',
+      asyncAmdStatusCallback: url(`/twilio/voice/amd?callId=${callId}`), asyncAmdStatusCallbackMethod: 'POST',
+    } : {}),
     ...(config.recordCalls ? { record: true, recordingChannels: 'dual', recordingStatusCallback: url('/twilio/voice/recording') } : {}),
   });
 }

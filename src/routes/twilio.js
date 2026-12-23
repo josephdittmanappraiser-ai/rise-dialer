@@ -9,6 +9,7 @@ const { e164, prettyPhone, safeJson } = require('../util');
 const ringing = require('../ringing');
 const leads = require('../leads');
 const cartesia = require('../ai/cartesia-bridge');
+const { liveSession } = require('../ai/agent');
 
 const router = express.Router();
 const { VoiceResponse, MessagingResponse } = tw.twilio.twiml;
@@ -427,6 +428,14 @@ router.post('/voice/ai-outbound', (req, res) => {
   const agent = row && get('SELECT * FROM ai_agents WHERE id = ?', row.ai_agent_id);
   if (!row || !agent) { twiml.hangup(); return sendTwiml(res, twiml); }
   sendTwiml(res, aiTwiml(twiml, agent, row));
+});
+
+// Twilio's answering machine detection: tell the live AI session when the voicemail beep sounds.
+router.post('/voice/amd', (req, res) => {
+  const session = liveSession(Number(req.query.callId));
+  console.log(`[ai] call ${req.query.callId} answered by: ${req.body.AnsweredBy}`);
+  if (session) session.onAnsweredBy(req.body.AnsweredBy);
+  res.sendStatus(204);
 });
 
 // The AI session ended — hang up, or transfer to a person.

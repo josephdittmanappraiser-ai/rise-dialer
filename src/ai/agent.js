@@ -15,8 +15,17 @@ function anthropic() {
 
 const TOOLS = [
   {
+    name: 'leave_voicemail',
+    description: 'Outbound calls only: leave a voicemail. Use it as soon as you hear a recorded voicemail greeting ("you have reached the voicemail of", "leave a message after the tone"), saying NOTHING out loud yourself. The phone system waits for the beep, speaks your whole message, records the result and hangs up for you. Not for phone menus, hold messages, call screening ("say your name and why you are calling"), full mailboxes, or a live person.',
+    input_schema: {
+      type: 'object',
+      properties: { message: { type: 'string', description: 'The complete message, word for word as it should be spoken: who you are, why you are calling, and the callback number, said digit by digit and repeated once at the end. About 15 to 30 seconds.' } },
+      required: ['message'],
+    },
+  },
+  {
     name: 'end_call',
-    description: 'Hang up the call. Say your goodbye in the same turn BEFORE calling this. Use when the conversation is finished, after leaving a voicemail, or if the person asks you to stop calling.',
+    description: 'Hang up the call. Say your goodbye in the same turn BEFORE calling this. Use when the conversation is finished, or if the person asks you to stop calling.',
     input_schema: { type: 'object', properties: { outcome: { type: 'string', description: 'Short result, e.g. "Payment promised Friday", "Left voicemail", "Wrong number"' } }, required: ['outcome'] },
   },
   {
@@ -110,7 +119,7 @@ ${contact ? `- Contact on file: ${contact.name || ''}${contact.company ? `, ${co
 - If they ask to be removed from calls or not to be contacted, apologize, confirm, and end the call.
 ${outbound ? `- Open the call with: "Hi, this is ${business}, calling about" and then the reason for the call. Do not describe yourself as an AI, automated, virtual or digital assistant in your opening or anywhere else unless they ask; if they ask, answer honestly.
 - If they ask you not to call them again, apologize, use record_result with status do_not_call, then end_call.
-- If you reach voicemail or an answering machine (a greeting, "leave a message", a beep), leave one short message: who you are, why you called, and the callback number ${prettyPhone(call.our_number)}. Then use end_call.
+- VOICEMAIL: the moment you hear a recorded voicemail greeting, say nothing out loud and use leave_voicemail with your complete message (who you are, why you called, and the callback number: the one in your instructions, otherwise ${prettyPhone(call.our_number)}). The phone system waits for the beep, plays the message, saves the result and hangs up. Never speak a voicemail message yourself, never use record_result or end_call for a voicemail, and ignore any older instruction to do it another way. Always leave a voicemail unless your instructions say not to for this greeting. If the greeting says to press a key to leave a message, use press_keys first. If the mailbox is full, use end_call with outcome "Mailbox full".
 - If you reach an automated phone menu, listen to the options and use press_keys to navigate toward a person or the right department. While waiting on hold, stay silent (reply with nothing).` : ''}
 - Use transfer_to_human when they ask for a person or need something you can't handle.
 
@@ -179,6 +188,11 @@ function repairHistory(messages) {
   return messages;
 }
 
+// Calls in progress, so Twilio's beep detection can reach the right one.
+const live = new Map();
+const liveSession = (callId) => live.get(callId) || null;
+const MAILBOX_FULL = /(mailbox|voice ?mail(box)?) (is|was) (currently )?full|(cannot|can't|can not|unable to) (accept|take|receive) (any )?(new |more )?messages/i;
+
 // One instance per live call.
 class RelaySession {
   constructor(ws) {
@@ -193,6 +207,103 @@ class RelaySession {
     this.outcome = null;
     this.handoff = null;
     this.queue = Promise.resolve();
+    this.vm = null;            // voicemail: null → 'waiting' (for the beep) → 'speaking' → 'left' | 'failed'
+    this.vmMessage = '';
+    this.beepAt = 0;
+    this.lastHeardAt = 0;
+    this.hearsSpeech = false;  // true when the voice bridge reports speech as it happens (onSpeech)
+    this.helloTimer = null;
+    this.vmTimer = null;
+  }
+
+  // ---- letting the other side talk first (outbound) ----
+  waitForHello(ms) {
+    clearTimeout(this.helloTimer);
+    this.helloTimer = setTimeout(() => {
+      this.helloTimer = null;
+      this.enqueue(() => this.respond('(They have not said anything yet. Begin now.)', { synthetic: true }));
+    }, ms);
+  }
+
+  // Someone (or a recording) is speaking right now, even mid-sentence.
+  onSpeech() {
+    this.lastHeardAt = Date.now();
+    if (this.helloTimer) this.waitForHello(8000); // they started; let them finish
+    if (this.vm === 'waiting') this.armQuietTimer();
+    // We started without hearing a beep and the greeting carried on: stop and wait again.
+    if (this.vm === 'speaking' && !this.vmOnBeep && this.vmRestarts < 2 && Date.now() - this.vmStartedAt < 6000) {
+      this.vmRestarts++;
+      clearTimeout(this.vmEndTimer);
+      this.vm = 'waiting';
+      this.send({ type: 'stopSpeaking' });
+      const last = this.transcript[this.transcript.length - 1];
+      if (last && last.role === 'agent') this.transcript.pop();
+      this.armQuietTimer();
+    }
+  }
+
+  // ---- voicemail ----
+  onAnsweredBy(answeredBy) {
+    if (answeredBy !== 'machine_end_beep') return; // other verdicts are guesses; the greeting's words and the quiet timer decide
+    this.beepAt = Date.now();
+    if (this.vm === 'waiting') return this.speakVoicemail(true);
+    if (this.vm || this.ending) return;
+    // Beep before the AI worked out it was voicemail: give its reply a moment, then ask.
+    setTimeout(() => {
+      if (this.vm || this.ending || this.turn) return;
+      clearTimeout(this.helloTimer); this.helloTimer = null;
+      this.enqueue(() => this.respond('(A voicemail beep was just detected on the line. If this is voicemail, use leave_voicemail now. If you are talking with a live person, reply with nothing.)', { synthetic: true }));
+    }, 1500);
+  }
+
+  startVoicemail(message) {
+    this.vmMessage = message;
+    this.vmRestarts = 0;
+    this.vm = 'waiting';
+    // The beep already sounded and nothing has been said since: go now.
+    if (this.beepAt && this.beepAt >= this.lastHeardAt - 1000) this.speakVoicemail(true);
+    else this.armQuietTimer();
+  }
+
+  armQuietTimer() {
+    clearTimeout(this.vmTimer);
+    // Without live speech reports we only hear finished sentences, so allow longer.
+    const ms = config.ai.voicemailQuietMs * (this.hearsSpeech ? 1 : 2);
+    this.vmTimer = setTimeout(() => this.speakVoicemail(false), ms);
+  }
+
+  speakVoicemail(onBeep) {
+    if (this.vm !== 'waiting' || this.ending) return;
+    clearTimeout(this.vmTimer);
+    this.vm = 'speaking';
+    this.vmOnBeep = onBeep;
+    this.vmStartedAt = Date.now();
+    this.transcript.push({ role: 'agent', text: spoken(this.vmMessage), at: new Date().toISOString() });
+    this.send({ type: 'text', token: this.vmMessage, last: true, interruptible: false });
+    const end = () => this.finishVoicemail();
+    if (onBeep) end(); else this.vmEndTimer = setTimeout(end, 6000);
+  }
+
+  // Hang up once the whole message has played. The Cartesia bridge reports when that is;
+  // ConversationRelay does not, so there we wait for as long as the message takes to say.
+  finishVoicemail() {
+    if (this.ending) return;
+    this.ending = true;
+    this.handoff = { reason: 'hangup', outcome: 'Left voicemail' };
+    const end = () => this.send({ type: 'end', handoffData: JSON.stringify(this.handoff), maxWaitMs: 90000 });
+    if (this.hearsSpeech) return end();
+    const wait = Math.max(0, 2500 + this.vmMessage.length * 90 - (Date.now() - this.vmStartedAt));
+    setTimeout(() => { this.onPlayed(); end(); }, wait);
+  }
+
+  // Everything we said has finished playing into the call.
+  onPlayed() {
+    if (this.vm !== 'speaking' || !this.ending || !this.call) return;
+    this.vm = 'left';
+    this.outcome = 'Left voicemail';
+    svc.updateCall(this.call.id, { outcome: this.outcome, result: JSON.stringify({
+      status: 'left_voicemail', notes: `Full message played ${this.vmOnBeep ? 'after the beep' : 'after the greeting went quiet (no beep detected)'}.`, recorded_at: new Date().toISOString(),
+    }) });
   }
 
   send(obj) { if (this.ws.readyState === 1) this.ws.send(JSON.stringify(obj)); }
@@ -226,6 +337,8 @@ class RelaySession {
     if (!this.call.call_sid && msg.callSid) svc.updateCall(this.call.id, { call_sid: msg.callSid });
     svc.updateCall(this.call.id, { status: 'in-progress' });
     this.system = buildSystemPrompt(this.agent, this.call);
+    this.tools = this.call.direction === 'outbound' ? TOOLS : TOOLS.filter((t) => t.name !== 'leave_voicemail');
+    live.set(this.call.id, this);
 
     if (!anthropic()) {
       this.say('Sorry, our assistant is not available right now. Please call back later. Goodbye.', true);
@@ -239,10 +352,16 @@ class RelaySession {
       this.messages.push({ role: 'assistant', content: this.agent.greeting });
       this.transcript.push({ role: 'agent', text: spoken(this.agent.greeting), at: new Date().toISOString() });
     } else {
+      if (this.call.direction === 'outbound' && this.hearsSpeech) {
+        // Let them say hello (or let a recorded greeting play out) before we talk.
+        this.pushUser('(The call just connected. Wait to hear who or what answered. If a person answered, open with "Hi, this is ' + (this.agent.business_name || config.businessName) + ', calling about" and the reason for the call. Do not say you are an AI or automated assistant. If it is a voicemail greeting, say nothing and use leave_voicemail. If it is a phone menu, handle that instead.)');
+        this.waitForHello(config.ai.helloWaitMs);
+        return;
+      }
       // Claude opens the call itself (used for outbound calls so it can greet the person by name).
       this.enqueue(() => this.respond(
         this.call.direction === 'outbound'
-          ? '(The call just connected — the other side picked up. Begin now with "Hi, this is ' + (this.agent.business_name || config.businessName) + ', calling about" and the reason for the call. Do not say you are an AI or automated assistant. If it sounds like voicemail or a phone menu, handle that instead.)'
+          ? '(The call just connected — the other side picked up. Begin now with "Hi, this is ' + (this.agent.business_name || config.businessName) + ', calling about" and the reason for the call. Do not say you are an AI or automated assistant. If it is voicemail, use leave_voicemail; if it is a phone menu, handle that instead.)'
           : '(The call just connected. Greet the caller.)',
         { synthetic: true },
       ));
@@ -253,11 +372,25 @@ class RelaySession {
 
   onPrompt(text) {
     if (!text || this.ending) return;
+    clearTimeout(this.helloTimer); this.helloTimer = null;
+    this.lastHeardAt = Date.now();
+    if (this.vm) {
+      // The greeting is still going: keep it in the log, keep quiet.
+      this.transcript.push({ role: 'caller', text, at: new Date().toISOString() });
+      if (this.vm === 'waiting' && MAILBOX_FULL.test(text)) {
+        clearTimeout(this.vmTimer);
+        this.vm = 'failed';
+        this.outcome = 'Mailbox full, no message left';
+        this.scheduleEnd({ reason: 'hangup', outcome: this.outcome }, 0);
+      } else if (this.vm === 'waiting') this.armQuietTimer();
+      return;
+    }
     if (this.turn) this.abortTurn(this.turn.text); // they started talking before we finished
     this.enqueue(() => this.respond(text));
   }
 
   onInterrupt(heard) {
+    if (this.vm) return;
     if (this.turn) this.abortTurn(heard);
     else {
       // The reply already finished streaming; trim history to what they actually heard.
@@ -284,7 +417,7 @@ class RelaySession {
   }
 
   async respond(userText, { synthetic = false } = {}) {
-    if (this.ending) return;
+    if (this.ending || this.vm) return;
     this.pushUser(userText);
     if (!synthetic) this.transcript.push({ role: 'caller', text: userText, at: new Date().toISOString() });
 
@@ -298,7 +431,7 @@ class RelaySession {
           model: config.ai.voiceModel,
           max_tokens: 1024,
           system: this.system,
-          tools: TOOLS,
+          tools: this.tools || TOOLS,
           messages: repairHistory(this.messages),
         });
         turn.stream.on('text', (delta) => {
@@ -358,7 +491,19 @@ class RelaySession {
     const call = this.call;
     try {
       switch (name) {
+        case 'leave_voicemail': {
+          const message = String(input.message || '').trim();
+          if (call.direction !== 'outbound') return { result: 'Only for outbound calls.' };
+          if (!message) return { result: 'Give the complete message to speak.' };
+          this.startVoicemail(message);
+          return { result: 'Waiting for the beep, then playing the message.', stop: true };
+        }
         case 'end_call':
+          // A voicemail only counts if it was really spoken after the beep.
+          if (call.direction === 'outbound' && !this.vmNudged && /\bleft (a |the )?(voice ?mail|message)/i.test(input.outcome || '')) {
+            this.vmNudged = true;
+            return { result: 'Not hung up: no voicemail has been left yet. Say nothing out loud and use leave_voicemail with the complete message. If you are not leaving one, call end_call with a different outcome.' };
+          }
           // Claude sometimes hangs up straight after the person says "yep" without a word.
           // Make it say goodbye first (once; a second end_call in the same turn goes through).
           if (!spokenChars && !this.goodbyeNudged && this.transcript.some((t) => t.role === 'caller')) {
@@ -387,6 +532,7 @@ class RelaySession {
           return { result: 'Text sent.' };
         }
         case 'record_result': {
+          if (input.status === 'left_voicemail') return { result: 'Not saved: use leave_voicemail with the complete message. It saves this result itself once the message has played.' };
           const result = { ...input, recorded_at: new Date().toISOString() };
           svc.updateCall(call.id, { result: JSON.stringify(result) });
           this.outcome = this.outcome || RESULT_LABELS[input.status] || input.status;
@@ -420,6 +566,10 @@ class RelaySession {
   async onClose() {
     if (!this.call) return;
     const callId = this.call.id;
+    if (live.get(callId) === this) live.delete(callId);
+    for (const t of [this.helloTimer, this.vmTimer, this.vmEndTimer]) clearTimeout(t);
+    if (this.vm === 'waiting') this.outcome = 'Voicemail, no message left';
+    if (this.vm === 'speaking') this.outcome = 'Voicemail cut off before the end';
     const transcript = this.transcript;
     const fields = { transcript: JSON.stringify(transcript) };
     if (this.outcome) fields.outcome = this.outcome;
@@ -445,4 +595,4 @@ function attachRelay(wss) {
   });
 }
 
-module.exports = { spoken, attachRelay, RelaySession, buildSystemPrompt, summarizeCall, resultLine, repairHistory, TOOLS, RESULT_LABELS };
+module.exports = { liveSession, spoken, attachRelay, RelaySession, buildSystemPrompt, summarizeCall, resultLine, repairHistory, TOOLS, RESULT_LABELS };
