@@ -409,7 +409,7 @@ function twilioStream(callSid, params, { echoMarks = true } = {}) {
 
   c = await outbound([press('press_keys', { digits: '43-0T8K' }), press('stay_quiet', {})], undefined, CTX);
   sttSay({ type: 'turn.end', transcript: 'Please enter your claim number.' });
-  await until(() => c.ai().length === 2); c.s.ws.close(); await sleep(300);
+  await until(() => c.ai().length >= 2); c.s.ws.close(); await sleep(300);
   assert.ok(!c.row().transcript.some((t) => /^\[pressed/.test(t.text))); ok('never presses half a claim number');
 
   c = await outbound([press('stay_quiet', {}), press('press_keys', { digits: '0' }), press('stay_quiet', {})], undefined, CTX);
@@ -424,6 +424,26 @@ function twilioStream(callSid, params, { echoMarks = true } = {}) {
   sttSay({ type: 'turn.end', transcript: 'You have reached the voicemail of Mark. Leave a message.' });
   await until(() => c.ai().length === 1); await c.amd('machine_end_beep'); await until(() => c.said().includes(VM)); ok('still leaves a voicemail after a company greeting');
   await until(c.hungUp, 4000); await sleep(200);
+
+  c = await outbound([press('stay_quiet', {}), vmTool, vmTool, vmTool, vmTool], undefined, CTX);
+  sttSay({ type: 'turn.end', transcript: 'You have reached Brian Jones. Please leave a message with your name and claim number.' });
+  sttSay({ type: 'turn.end', transcript: 'Thank you for calling State Farm.' });
+  sttSay({ type: 'turn.end', transcript: 'You may start your message after the tone.' });
+  await until(() => c.said().includes(VM), 5000); ok('State Farm style mailbox: leaves the message even if the AI first stays quiet');
+  await until(c.hungUp, 9000); await sleep(200);
+
+  c = await outbound([vmTool], undefined, CTX);
+  sttSay({ type: 'turn.end', transcript: 'Voicemail of Brian. Leave a message.' }); await until(() => c.ai().length === 1); await sleep(100);
+  sttSay({ type: 'turn.end', transcript: 'Message complete. Thank you for calling. Goodbye.' });
+  await until(c.hungUp, 4000); await sleep(200); assert.equal(c.said(), ''); assert.equal(c.row().result, null); ok('a mailbox that hung up is not reported as a message left');
+
+  c = await outbound([{ text: 'Hi, this is Rise Public Adjusting, calling about a claim.' }], { echoMarks: false }, CTX);
+  sttSay({ type: 'turn.end', transcript: 'My name is Tom. How can I help you?' });
+  await until(() => c.said().includes('calling about a claim')); await sleep(100);
+  sttSay({ type: 'turn.update', transcript: 'Hello?' }); sttSay({ type: 'turn.end', transcript: 'Hello?' }); await sleep(300);
+  assert.equal(c.s.clears, 0); assert.equal(c.ai().length, 1); ok('"hello?" while we are talking does not make it start over');
+  sttSay({ type: 'turn.update', transcript: 'Sorry, that is not my claim' }); await sleep(100); assert.equal(c.s.clears, 1); ok('a real interruption still stops it');
+  c.s.ws.close(); await sleep(200);
 
   console.log('Practice phone line');
   const dbx = require('../src/db');

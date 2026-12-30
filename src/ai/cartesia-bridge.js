@@ -145,6 +145,12 @@ class CartesiaBridge {
     if (!ev || this.closed) return;
     if (ev.type === 'error') { console.warn('[cartesia stt]', ev.message || (ev.error && ev.error.message) || ev); return; }
     const text = (ev.transcript || '').trim();
+    // On claim calls a rep saying "hello?" or "mm-hmm" while we introduce ourselves is not an
+    // interruption: stopping and starting over is what makes them hang up.
+    if (text && this.session.claimCall && this.isSpeaking() && /^\W*(hello|hi|hey|uh[- ]?huh|mm+[- ]?h?mm+)\W*$/i.test(text)) {
+      if (ev.type === 'turn.end') this.session.transcript.push({ role: 'caller', text, at: new Date().toISOString() });
+      return;
+    }
     if ((ev.type === 'turn.update' || ev.type === 'turn.end') && text) this.session.onSpeech();
     // The caller started talking over Paige: stop her (like ConversationRelay's interruptible="any").
     if ((ev.type === 'turn.update' || ev.type === 'turn.end') && text && this.isSpeaking() && this.session.vm !== 'speaking') this.bargeIn();

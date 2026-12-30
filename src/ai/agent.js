@@ -123,7 +123,7 @@ function menuGuide(call) {
 Many numbers answer with an automated system. Its words reach you marked "(Recording)". That mark is only a guess: if the words are plainly a person talking to you, answer them.
 - Listen to the options, then use press_keys for the best one. Go toward an existing claim, claim status, or a representative. Never choose a new claim, sales, billing or payments.
 - If it asks you to speak ("in a few words, tell me why you are calling"), say only a few words, like "existing claim status" or "representative". Never give your introduction to a recording.
-- Asked for a claim, policy, ZIP or phone number: use enter_number with the number from your instructions. If the system cannot find it, say it out loud once, straight through with no pauses, using the version for a system below, and nothing else in that reply. If that fails too, ask for a "representative" or press 0.
+- Asked for a claim, policy, ZIP or phone number: use enter_number with the number from your instructions. But if it only says "say" or "tell me" the number and never mentions entering it, say it out loud (the version for a system below). If the system cannot find it, say it out loud once, straight through with no pauses, using the version for a system below, and nothing else in that reply. If that fails too, ask for a "representative" or press 0.
 - Asked for something you do not have (a PIN, member number, date of birth, Social Security number): never guess or make one up. Say "representative" or press 0.
 - Answer truthfully about who you are. You are not the policyholder, an agent or an employee; pick "other", "third party" or "representative".
 - If offered a callback instead of holding, stay on the line.
@@ -286,6 +286,10 @@ class RelaySession {
   }
   // The AI chose silence although the recording asked for something: have it look again, once.
   nudge() {
+    if (this.vmHeard && !this.vm) {
+      this.vmHeard = false;
+      return 'That was a voicemail greeting and it is waiting for your message. Use leave_voicemail now with the complete message, saying nothing out loud.';
+    }
     if (!this.unanswered) return null;
     this.unanswered = false;
     return 'Check again: that recording asked for something. If it needs a key, a number or a few words from you, give it now. If it is only a hold message or an announcement, use stay_quiet.';
@@ -461,6 +465,12 @@ class RelaySession {
         this.vm = 'failed';
         this.outcome = 'Mailbox full, no message left';
         this.scheduleEnd({ reason: 'hangup', outcome: this.outcome }, 0);
+      } else if (this.vm === 'waiting' && /\bgood ?bye\b|message complete/i.test(text)) {
+        // The mailbox hung up on us: never report that as a message left.
+        clearTimeout(this.vmTimer);
+        this.vm = 'failed';
+        this.outcome = 'Voicemail closed, no message left';
+        this.scheduleEnd({ reason: 'hangup', outcome: this.outcome }, 0);
       } else if (this.vm === 'waiting') this.armQuietTimer();
       return;
     }
@@ -468,11 +478,13 @@ class RelaySession {
     if (this.call && this.call.direction === 'outbound') {
       const live = menus.soundsLive(text);
       const voicemail = menus.soundsVoicemail(text);
-      const recorded = !live && !voicemail && (this.person ? menus.soundsMachine(text) : this.menu || menus.soundsRecorded(text));
+      if (voicemail) { this.vmHeard = true; this.person = false; this.menu = false; } // see nudge()
+      else if (live) this.vmHeard = false;
+      const recorded = !live && !voicemail && !this.vmHeard && (this.person ? menus.soundsMachine(text) : this.menu || menus.soundsRecorded(text));
       if (recorded) this.person = false;
       if (live) this.person = true;
       // On claim calls let a person finish the thought; they pause while they look things up.
-      if (recorded || this.menuHeard.length || (this.claimCall && !voicemail)) {
+      if (recorded || this.menuHeard.length || (this.claimCall && !voicemail && !this.vmHeard)) {
         this.transcript.push({ role: 'caller', text, at: new Date().toISOString() });
         this.hear(text, recorded);
         if (voicemail || (!recorded && !this.claimCall)) this.flushMenu();
