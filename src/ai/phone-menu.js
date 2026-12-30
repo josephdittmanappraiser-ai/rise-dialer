@@ -14,6 +14,10 @@ const keypadDigits = (value) => String(value || '').toUpperCase().split('').map(
 const sayCharacters = (value) => String(value || '').toUpperCase().split('')
   .map((c) => (/\d/.test(c) ? DIGITS[c] : WORDS[c] ? `${c} as in ${WORDS[c]}` : '')).filter(Boolean).join(', ');
 
+// For a machine: no pauses and no "as in", or it stops listening partway through. "four three zero T eight ..."
+const sayToMachine = (value) => String(value || '').toUpperCase().split('')
+  .map((c) => (/\d/.test(c) ? DIGITS[c] : WORDS[c] ? c : '')).filter(Boolean).join(' ');
+
 // Claim numbers written as "Claim number: 43-0T8K-743" / "claim # 0846718245" in the call's instructions.
 function claimNumbers(context) {
   const found = [];
@@ -41,4 +45,4 @@ const soundsRecorded = (t) => RECORDING.test(t || '') && !soundsVoicemail(t);
 
 const soundsMachine = (t) => MACHINE.test(t || '') && !soundsVoicemail(t);
 
-module.exports = { keypadDigits, sayCharacters, claimNumbers, soundsLive, soundsRecorded, soundsMachine, soundsVoicemail };
+module.exports = { keypadDigits, sayCharacters, sayToMachine, claimNumbers, soundsLive, soundsRecorded, soundsMachine, soundsVoicemail };

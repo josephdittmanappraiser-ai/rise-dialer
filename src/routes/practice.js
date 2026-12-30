@@ -57,7 +57,7 @@ function listen(row, line, next) {
 }
 
 // Turn what the phone company heard back into characters: "four three zero T as in Tom" -> 430T
-const WORD_DIGITS = { zero: 0, oh: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9 };
+const WORD_DIGITS = { zero: 0, oh: 0, one: 1, two: 2, to: 2, three: 3, four: 4, for: 4, five: 5, six: 6, seven: 7, eight: 8, ate: 8, nine: 9, tee: 't', tea: 't', kay: 'k' };
 function heardNumber(speech) {
   return String(speech || '').toLowerCase().replace(/\bas in \w+/g, '').replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
     .map((w) => (w in WORD_DIGITS ? WORD_DIGITS[w] : /^\d+$|^[a-z]$|^(?=.*\d)[a-z0-9]+$/.test(w) ? w : '')).join('').toUpperCase();
@@ -86,6 +86,7 @@ function handleVoice(row, name, body) {
   const want = claimNumbers(row.ai_context).map((c) => c.replace(/-/g, '').toUpperCase());
   const good = want.includes(heardNumber(said));
   log(row, keys ? `keypad claim entry "${keys}" ${claimNumbers(row.ai_context).map(keypadDigits).includes(keys) ? '(right keys; refused on purpose)' : '(WRONG)'}` : `spoken claim number heard as "${said || 'nothing'}" ${good ? '(correct)' : '(WRONG)'}`);
+  if (keys === '0' || /representative|agent|person/i.test(said)) { log(row, 'gave up on the claim number and asked for a person'); return handle(row, 'hold', {}); }
   if (!good) return voiceMenu(row, 'voice-claim', 'I was not able to locate that claim number. Please say your claim number.');
   return handle(row, 'hold', {});
 }

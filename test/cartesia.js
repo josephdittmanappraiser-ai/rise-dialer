@@ -368,6 +368,7 @@ function twilioStream(callSid, params, { echoMarks = true } = {}) {
   const menus = require('../src/ai/phone-menu');
   assert.equal(menus.keypadDigits('43-0T8K-743'), '430885743'); assert.equal(menus.keypadDigits('PQRSTUVWXYZ'), '77778889999'); ok('letters become the right phone keys');
   assert.deepEqual(menus.claimNumbers('Claim # 0846718245, then claim number is 01-010-314882.'), ['0846718245', '01-010-314882']); ok('finds claim numbers in the instructions');
+  assert.equal(menus.sayToMachine('43-0T8K-743'), 'four three zero T eight K seven four three'); ok('a quick way to say the claim number to a machine');
   const lastUser = (r) => { const m = r.messages[r.messages.length - 1].content; return typeof m === 'string' ? m : m.map((b) => b.text || '').join(''); };
   const press = (name, input) => ({ text: '', tool: { name, input } });
 

@@ -60,8 +60,8 @@ const TOOLS = [
       properties: {
         status: {
           type: 'string',
-          enum: ['confirmed', 'new_time_agreed', 'reschedule_requested', 'left_voicemail', 'wrong_number', 'do_not_call', 'needs_human', 'no_decision'],
-          description: 'confirmed = they confirmed the scheduled time; new_time_agreed = they picked one of the backup times you were given; reschedule_requested = none of the offered times work (put what does work in availability); left_voicemail; wrong_number; do_not_call = they asked not to be called; needs_human = they need a person; no_decision = anything else',
+          enum: ['confirmed', 'new_time_agreed', 'reschedule_requested', 'left_voicemail', 'wrong_number', 'do_not_call', 'needs_human', 'got_answer', 'no_decision'],
+          description: 'confirmed = they confirmed the scheduled time; new_time_agreed = they picked one of the backup times you were given; reschedule_requested = none of the offered times work (put what does work in availability); left_voicemail; wrong_number; do_not_call = they asked not to be called; needs_human = they need a person; got_answer = a status or information call where a person answered your questions (put every answer in notes); no_decision = anything else',
         },
         appointment: { type: 'string', description: 'The confirmed or newly agreed date and time, word for word as offered, e.g. "Thursday, December 3 at 2:00 PM"' },
         access: { type: 'string', description: 'Access details they gave, e.g. "Interior - wife home after 1 PM", "Exterior - gate code 1234, dog inside"' },
@@ -98,7 +98,7 @@ const TOOLS = [
 const RESULT_LABELS = {
   confirmed: 'Confirmed', new_time_agreed: 'New time agreed', reschedule_requested: 'Wants to reschedule',
   left_voicemail: 'Left voicemail', wrong_number: 'Wrong number', do_not_call: 'Do not call',
-  needs_human: 'Needs a person', no_decision: 'No decision',
+  needs_human: 'Needs a person', got_answer: 'Got an answer', no_decision: 'No decision',
 };
 
 function resultLine(r) {
@@ -123,7 +123,7 @@ function menuGuide(call) {
 Many numbers answer with an automated system. Its words reach you marked "(Recording)". That mark is only a guess: if the words are plainly a person talking to you, answer them.
 - Listen to the options, then use press_keys for the best one. Go toward an existing claim, claim status, or a representative. Never choose a new claim, sales, billing or payments.
 - If it asks you to speak ("in a few words, tell me why you are calling"), say only a few words, like "existing claim status" or "representative". Never give your introduction to a recording.
-- Asked for a claim, policy, ZIP or phone number: use enter_number with the number from your instructions. If the system cannot find it, try once more by saying it out loud one character at a time, then ask for a "representative" or press 0.
+- Asked for a claim, policy, ZIP or phone number: use enter_number with the number from your instructions. If the system cannot find it, say it out loud once, straight through with no pauses, using the version for a system below, and nothing else in that reply. If that fails too, ask for a "representative" or press 0.
 - Asked for something you do not have (a PIN, member number, date of birth, Social Security number): never guess or make one up. Say "representative" or press 0.
 - Answer truthfully about who you are. You are not the policyholder, an agent or an employee; pick "other", "third party" or "representative".
 - If offered a callback instead of holding, stay on the line.
@@ -132,7 +132,7 @@ Many numbers answer with an automated system. Its words reach you marked "(Recor
 - Reps pause while they look things up. If they are in the middle of telling you something, reply with nothing and let them finish. Never talk over them, and never fill the pause with "great" or "thank you".
 - Do not say goodbye until you have asked for everything your instructions need, and read back any name, phone number or email you were given.
 - If you have been through the same menu three times without getting further, use record_result (no_decision) with the exact words of the prompt you are stuck on, then end_call with outcome "Stuck in phone menu".${claims.map((c) => `
-- Claim number ${c}: to say it, say "${menus.sayCharacters(c)}", slowly, exactly that way. On the keypad, use enter_number with "${c}".`).join('')}
+- Claim number ${c}. To a person, say "${menus.sayCharacters(c)}". To an automated system, say "${menus.sayToMachine(c)}" in one go, with no commas. On the keypad, use enter_number with "${c}".`).join('')}
 `;
 }
 

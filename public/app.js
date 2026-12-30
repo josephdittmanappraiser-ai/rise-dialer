@@ -385,7 +385,7 @@
   const RESULT_LABELS = {
     confirmed: '✅ Confirmed', new_time_agreed: '🔁 New time agreed', reschedule_requested: '📅 Wants to reschedule',
     left_voicemail: '📼 Left voicemail', wrong_number: '❌ Wrong number', do_not_call: '⛔ Do not call',
-    needs_human: '🙋 Needs a person', no_decision: 'No decision',
+    needs_human: '🙋 Needs a person', got_answer: '✅ Got an answer', no_decision: 'No decision',
   };
   const AGENT_TEMPLATES = {
     receptionist: {
