@@ -43,6 +43,9 @@ const soundsVoicemail = (t) => VOICEMAIL.test(t || '');
 const soundsLive = (t) => (HELLO.test(t || '') || LIVE.test(t || '')) && !/\bpress\b|virtual assistant|automated/i.test(t || '');
 const soundsRecorded = (t) => RECORDING.test(t || '') && !soundsVoicemail(t);
 
+// The recording wants something from us right now (a key, a number, a few words).
+const ASKS = /\b(press|enter|say|dial|key in|tell me|speak)\b|why (are you|you are|you're) calling|how can i help|what (is|are) (your|you)|\?\s*$/i;
+const asksForInput = (t) => ASKS.test(t || '');
 const soundsMachine = (t) => MACHINE.test(t || '') && !soundsVoicemail(t);
 
-module.exports = { keypadDigits, sayCharacters, sayToMachine, claimNumbers, soundsLive, soundsRecorded, soundsMachine, soundsVoicemail };
+module.exports = { keypadDigits, sayCharacters, sayToMachine, claimNumbers, soundsLive, soundsRecorded, soundsMachine, asksForInput, soundsVoicemail };

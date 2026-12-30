@@ -412,6 +412,13 @@ function twilioStream(callSid, params, { echoMarks = true } = {}) {
   await until(() => c.ai().length === 2); c.s.ws.close(); await sleep(300);
   assert.ok(!c.row().transcript.some((t) => /^\[pressed/.test(t.text))); ok('never presses half a claim number');
 
+  c = await outbound([press('stay_quiet', {}), press('press_keys', { digits: '0' }), press('stay_quiet', {})], undefined, CTX);
+  sttSay({ type: 'turn.end', transcript: 'For a representative, press 0.' });
+  await until(() => c.s.keys.includes('0')); assert.equal(c.ai().length, 2); ok('stays silent at a question: checks again and answers');
+  sttSay({ type: 'turn.end', transcript: 'Your call may be recorded.' });
+  await until(() => c.ai().length === 3); await sleep(300); assert.equal(c.ai().length, 3); ok('plain announcements are left alone');
+  c.s.ws.close(); await sleep(300);
+
   c = await outbound([vmTool], undefined, CTX);
   sttSay({ type: 'turn.end', transcript: 'Thank you for calling State Farm.' });
   sttSay({ type: 'turn.end', transcript: 'You have reached the voicemail of Mark. Leave a message.' });

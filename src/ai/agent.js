@@ -130,6 +130,7 @@ Many numbers answer with an automated system. Its words reach you marked "(Recor
 - On hold or during announcements, use stay_quiet. If a hold message says to press a key to keep holding, press it.
 - When a real person answers, give your introduction from the start: they heard nothing before. Keep it to one or two short sentences: who you are and what you need the status of, then offer the claim number.
 - Reps pause while they look things up. If they are in the middle of telling you something, reply with nothing and let them finish. Never talk over them, and never fill the pause with "great" or "thank you".
+- When you have your answers, use record_result with got_answer and put every answer in the notes, with the name of the person who gave them.
 - Do not say goodbye until you have asked for everything your instructions need, and read back any name, phone number or email you were given.
 - If you have been through the same menu three times without getting further, use record_result (no_decision) with the exact words of the prompt you are stuck on, then end_call with outcome "Stuck in phone menu".${claims.map((c) => `
 - Claim number ${c}. To a person, say "${menus.sayCharacters(c)}". To an automated system, say "${menus.sayToMachine(c)}" in one go, with no commas. On the keypad, use enter_number with "${c}".`).join('')}
@@ -280,7 +281,14 @@ class RelaySession {
     const join = (rec) => heard.filter((h) => h.recording === rec).map((h) => h.text).join(' ');
     const [recorded, now] = [join(true), join(false)];
     const text = recorded ? `(Recording) ${recorded}${now ? `\n(Now) ${now}` : ''}` : now;
+    this.unanswered = recorded && !now && menus.asksForInput(recorded); // see nudge()
     this.enqueue(() => this.respond(text, { logged: true }));
+  }
+  // The AI chose silence although the recording asked for something: have it look again, once.
+  nudge() {
+    if (!this.unanswered) return null;
+    this.unanswered = false;
+    return 'Check again: that recording asked for something. If it needs a key, a number or a few words from you, give it now. If it is only a hold message or an announcement, use stay_quiet.';
   }
 
   // ---- letting the other side talk first (outbound) ----
@@ -557,6 +565,8 @@ class RelaySession {
       // Run tool calls even if the reply hit its length limit — every tool call must get a result,
       // or Claude rejects the rest of the call.
       if (!toolUses.length) {
+        const again = !spoken(turn.text) && this.nudge();
+        if (again) { this.pushUser(`(${again})`); continue; }
         this.say('', true);
         return;
       }
@@ -644,7 +654,7 @@ class RelaySession {
           return { result: `Entered ${keys}. Now stay silent and wait for what the system says next.`, stop: true };
         }
         case 'stay_quiet':
-          return { result: 'Listening.', stop: true };
+          { const again = this.nudge(); return again ? { result: again } : { result: 'Listening.', stop: true }; }
         default:
           return { result: `Unknown tool ${name}` };
       }
