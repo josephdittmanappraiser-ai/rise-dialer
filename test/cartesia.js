@@ -107,10 +107,11 @@ const ok = (name) => { passed++; console.log('  ✓', name); };
 // A fake Twilio Media Stream. echoMarks = pretend the audio finished playing.
 function twilioStream(callSid, params, { echoMarks = true } = {}) {
   const ws = new WebSocket(`ws://localhost:${PORT}/ai/stream`);
-  const s = { ws, media: [], marks: [], clears: 0, closed: false, echoMarks };
+  const s = { ws, media: [], keys: [], marks: [], clears: 0, closed: false, echoMarks };
   ws.on('message', (d) => {
     const m = JSON.parse(d.toString());
     if (m.event === 'media') s.media.push(Buffer.from(m.media.payload, 'base64'));
+    if (m.event === 'dtmf') s.keys.push(m.dtmf.digits);
     if (m.event === 'mark') { s.marks.push(m.mark.name); if (s.echoMarks) setTimeout(() => ws.send(JSON.stringify({ event: 'mark', streamSid: 'MZ1', mark: m.mark })), 5); }
     if (m.event === 'clear') s.clears++;
   });
@@ -222,8 +223,8 @@ function twilioStream(callSid, params, { echoMarks = true } = {}) {
   await s2.ready;
   await sleep(150);
   sttSay({ type: 'turn.end', transcript: 'Press one for claims.' });
-  await until(() => s2.media.some((b) => b.length === 2000)); // 150 ms tone + 100 ms gap at 8 bytes/ms
-  ok('press_keys plays a DTMF tone into the call');
+  await until(() => s2.keys.includes('1'));
+  ok('press_keys sends a real key press to Twilio');
   sttSay({ type: 'turn.end', transcript: 'Can I talk to a real person?' });
   await until(() => redirects.length >= 2, 6000);
   assert.equal(JSON.parse(new URL(redirects[1].url).searchParams.get('handoff')).reason, 'transfer'); ok('transfer handoff passed along');
@@ -388,8 +389,14 @@ function twilioStream(callSid, params, { echoMarks = true } = {}) {
   await until(() => c.ai().length === 3); await sleep(300); assert.equal(c.said(), ''); ok('stays quiet on hold');
   sttSay({ type: 'turn.end', transcript: 'Claims, this is Maria. How can I help you?' });
   await until(() => c.said().includes('calling about a claim')); ok('introduces itself when a person picks up');
+  await sleep(300); let before = c.ai().length;
+  sttSay({ type: 'turn.end', transcript: 'Okay, can you enter your name on the menu of options we have for that.' });
+  await sleep(300); assert.equal(c.ai().length, before + 1); assert.ok(!lastUser(c.ai()[before]).includes('(Recording)')); ok('a person is answered right away, not treated as a recording');
+  sttSay({ type: 'turn.end', transcript: 'All of our agents are busy. Your call will be answered in the order received.' });
+  await sleep(200); assert.equal(c.ai().length, before + 1); await until(() => c.ai().length === before + 2); assert.ok(lastUser(c.ai()[before + 1]).includes('(Recording)')); ok('goes back to hold mode if they transfer the call');
   c.s.ws.close(); await sleep(300);
   const log = c.row().transcript.map((t) => t.text).join(' | ');
+  assert.deepEqual(c.s.keys, ['2', '430885743#']); ok('sends the right keys, claim number included');
   assert.ok(log.includes('[pressed 2]') && log.includes('430885743#') && log.includes('press 1')); ok('menu and key presses are in the call log');
 
   c = await outbound([press('press_keys', { digits: '43-0T8K' }), press('stay_quiet', {})], undefined, CTX);
@@ -426,8 +433,7 @@ function twilioStream(callSid, params, { echoMarks = true } = {}) {
   assert.equal(spoken('Two dogs? [laugh'), 'Two dogs?'); ok('half-written laughs are dropped too');
 
   console.log('Cartesia voice — helpers');
-  const { linearToMulaw, cartesiaVoiceFor } = require('../src/ai/cartesia-bridge');
-  assert.equal(linearToMulaw(0), 0xff); assert.equal(linearToMulaw(32767), 0x80); assert.equal(linearToMulaw(-32768), 0x00); ok('mu-law encoder matches G.711');
+  const { cartesiaVoiceFor } = require('../src/ai/cartesia-bridge');
   assert.equal(cartesiaVoiceFor({ voice: 'UgBBYS2sOqTuMpoF3BR0' }), '86faee7e-bf54-4293-bd90-076138544609'); ok('ElevenLabs voice IDs fall back to Paige');
   assert.equal(cartesiaVoiceFor({ voice: 'a0e99841-438c-4a64-b679-ae501e7d6091' }), 'a0e99841-438c-4a64-b679-ae501e7d6091'); ok('an agent can pick its own Cartesia voice');
 

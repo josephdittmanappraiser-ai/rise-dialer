@@ -30,10 +30,15 @@ const LIVE = /\b(how (can|may) i (help|assist)|how can we help|may i (help|have 
 const RECORDING = /\b(press|dial|enter|say) (or (press|say) )?(\d|one|two|three|four|five|six|seven|eight|nine|zero|star|pound)\b|\b(para|oprima|marque) |thank you for calling|call (may|will) be (recorded|monitored)|(recorded|monitored) (for|or) |menu|options have|using your (telephone |phone )?keypad|enter your|say or enter|in a few words|you can say|please (hold|remain|stay|continue to hold)|stay on the line|(representatives|agents|associates|specialists) are|next available|wait time|calls? will be answered|visit (us|our)|\.com\b|hours (of operation|are)|if (this is an emergency|you know (your party|the extension))|automated|virtual assistant|i (didn't|did not) (get|catch|understand)|that('s| is) not a valid/i;
 const VOICEMAIL = /voice ?mail|leave (a|your|me a) (\w+ )?message|after the (tone|beep)|at the tone|mailbox/i;
 
+// Wording only a machine uses. Once a person is on the line, only this puts us back in a menu
+// (for example after they transfer the call).
+const MACHINE = /\bpress (\d|one|two|three|four|five|six|seven|eight|nine|zero|star|pound)\b|next available|(representatives|agents|associates|specialists) are (currently |still )?(busy|assisting|helping|unavailable)|answered in the order|call (may|will) be (recorded|monitored)|estimated wait|continue to hold/i;
 const HELLO = /^\W*(hello|hi|hey)( there)?\W*$/i;
 
 const soundsVoicemail = (t) => VOICEMAIL.test(t || '');
 const soundsLive = (t) => (HELLO.test(t || '') || LIVE.test(t || '')) && !/\bpress\b|virtual assistant|automated/i.test(t || '');
 const soundsRecorded = (t) => RECORDING.test(t || '') && !soundsVoicemail(t);
 
-module.exports = { keypadDigits, sayCharacters, claimNumbers, soundsLive, soundsRecorded, soundsVoicemail };
+const soundsMachine = (t) => MACHINE.test(t || '') && !soundsVoicemail(t);
+
+module.exports = { keypadDigits, sayCharacters, claimNumbers, soundsLive, soundsRecorded, soundsMachine, soundsVoicemail };

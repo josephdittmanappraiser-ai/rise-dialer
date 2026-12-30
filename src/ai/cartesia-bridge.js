@@ -16,7 +16,6 @@ const { RelaySession, spoken: spokenText } = require('./agent');
 const { safeJson } = require('../util');
 
 const SAMPLE_RATE = 8000; // Twilio streams 8 kHz mu-law, one byte per sample
-const BYTES_PER_MS = SAMPLE_RATE / 1000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Cartesia voice IDs are UUIDs; ElevenLabs IDs are not. An agent with an ElevenLabs voice
@@ -39,40 +38,6 @@ function cartesiaUrl(path, params = {}) {
     if (v !== undefined && v !== null && v !== '') u.searchParams.set(k, String(v));
   }
   return u.toString();
-}
-
-// ---- mu-law + DTMF tones (for pressing keys in phone menus) ------------------------------
-function linearToMulaw(sample) {
-  const BIAS = 0x84; const CLIP = 32635;
-  let sign = (sample >> 8) & 0x80;
-  if (sign) sample = -sample;
-  if (sample > CLIP) sample = CLIP;
-  sample += BIAS;
-  let exponent = 7;
-  for (let mask = 0x4000; (sample & mask) === 0 && exponent > 0; mask >>= 1) exponent--;
-  const mantissa = (sample >> (exponent + 3)) & 0x0f;
-  return ~(sign | (exponent << 4) | mantissa) & 0xff;
-}
-const DTMF = {
-  1: [697, 1209], 2: [697, 1336], 3: [697, 1477], 4: [770, 1209], 5: [770, 1336], 6: [770, 1477],
-  7: [852, 1209], 8: [852, 1336], 9: [852, 1477], '*': [941, 1209], 0: [941, 1336], '#': [941, 1477],
-};
-function silence(ms) { return Buffer.alloc(ms * BYTES_PER_MS, 0xff); }
-function dtmfAudio(digits) {
-  const parts = [];
-  for (const d of String(digits)) {
-    if (d === 'w') { parts.push(silence(500)); continue; }
-    const f = DTMF[d];
-    if (!f) continue;
-    const n = 150 * BYTES_PER_MS;
-    const tone = Buffer.alloc(n);
-    for (let i = 0; i < n; i++) {
-      const t = i / SAMPLE_RATE;
-      tone[i] = linearToMulaw(Math.round(7000 * (Math.sin(2 * Math.PI * f[0] * t) + Math.sin(2 * Math.PI * f[1] * t))));
-    }
-    parts.push(tone, silence(100));
-  }
-  return Buffer.concat(parts);
 }
 
 // A WebSocket to Cartesia that queues messages until it is open and reconnects if it drops.
@@ -190,7 +155,7 @@ class CartesiaBridge {
   fromSession(msg) {
     if (!msg || this.closed) return;
     if (msg.type === 'text') return this.speak(msg.token || '', msg.last !== false);
-    if (msg.type === 'sendDigits') return this.playAudio(dtmfAudio(msg.digits));
+    if (msg.type === 'sendDigits') return this.pressKeys(msg.digits);
     if (msg.type === 'stopSpeaking') return this.bargeIn();
     if (msg.type === 'end') return this.finish(safeJson(msg.handoffData || '{}', {}), msg.maxWaitMs);
   }
@@ -250,6 +215,16 @@ class CartesiaBridge {
       ctx.synthDone = true;
       this.checkDrained();
     }
+  }
+
+  // Real key presses, sent by Twilio as digits (not tone sounds, which many phone systems ignore).
+  // "w" between keys is a half-second pause; keys go out in order after any audio already queued.
+  pressKeys(digits) {
+    if (!digits || !this.streamSid || this.tws.readyState !== WebSocket.OPEN) return;
+    this.tws.send(JSON.stringify({ event: 'dtmf', streamSid: this.streamSid, dtmf: { digits: String(digits) } }));
+    const name = `m${++this.markSeq}`;
+    this.marks.set(name, { ctxId: null, bytes: 0 });
+    this.tws.send(JSON.stringify({ event: 'mark', streamSid: this.streamSid, mark: { name } }));
   }
 
   playAudio(audio, ctxId = null) {
@@ -339,4 +314,4 @@ function attachStream(wss) {
 
 const useCartesia = () => config.ai.voiceProvider === 'cartesia' && Boolean(config.cartesia.apiKey);
 
-module.exports = { attachStream, CartesiaBridge, useCartesia, cartesiaVoiceFor, dtmfAudio, linearToMulaw };
+module.exports = { attachStream, CartesiaBridge, useCartesia, cartesiaVoiceFor };

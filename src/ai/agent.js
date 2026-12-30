@@ -252,6 +252,7 @@ class RelaySession {
     this.helloTimer = null;
     this.vmTimer = null;
     this.menu = false;         // an automated phone system is on the line: hear each prompt out before acting
+    this.person = false;       // a live person has come on the line
     this.menuHeard = [];       // what the recording has said since we last acted
     this.menuTimer = null;
   }
@@ -450,10 +451,13 @@ class RelaySession {
     if (this.turn) this.abortTurn(this.turn.text); // they started talking before we finished
     if (this.call && this.call.direction === 'outbound') {
       const live = menus.soundsLive(text);
-      if (!live && !menus.soundsVoicemail(text) && (this.menu || menus.soundsRecorded(text))) {
+      const recorded = this.person ? menus.soundsMachine(text) : this.menu || menus.soundsRecorded(text);
+      if (!live && !menus.soundsVoicemail(text) && recorded) {
+        this.person = false;
         this.transcript.push({ role: 'caller', text, at: new Date().toISOString() });
         return this.hearRecording(text);
       }
+      if (live) this.person = true;
       if (this.menuHeard.length) {
         // A person (or a voicemail greeting) came on right after a recording: pass it all on now.
         this.menu = false;
@@ -542,6 +546,7 @@ class RelaySession {
       }
 
       spokenChars += turn.text.length;
+      if (/\bthis is\b|\bcalling (about|from|for|on behalf)\b/i.test(turn.text)) { this.person = true; this.menu = false; } // we only introduce ourselves to a person
       if (spoken(turn.text)) this.transcript.push({ role: 'agent', text: spoken(turn.text), at: new Date().toISOString() });
       this.messages.push({ role: 'assistant', content: final.content.length ? final.content : [{ type: 'text', text: '…' }] });
 
