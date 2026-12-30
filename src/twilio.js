@@ -125,7 +125,7 @@ async function sendSms({ from, to, body, mediaUrl }) {
 
 async function startAiCall({ from, to, callId }) {
   return client().calls.create({
-    from, to,
+    from, to, timeLimit: config.ai.maxCallMinutes * 60,
     url: url(`/twilio/voice/ai-outbound?callId=${callId}`), method: 'POST',
     statusCallback: url('/twilio/voice/status'), statusCallbackMethod: 'POST',
     statusCallbackEvent: ['initiated', 'ringing', 'answered', 'completed'],

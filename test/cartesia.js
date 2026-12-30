@@ -17,7 +17,7 @@ Object.assign(process.env, {
   AI_CALL_HOURS: '0-24',
   ADMIN_EMAIL: 'joseph@test.com', ADMIN_PASSWORD: 'password123', ADMIN_NAME: 'Joseph Dittman',
   AI_VOICE_PROVIDER: 'cartesia', CARTESIA_API_KEY: 'sk_car_test', CARTESIA_BASE_URL: `ws://localhost:${FAKE_CARTESIA_PORT}`, CARTESIA_SPEED: '1.1', CARTESIA_EMOTION: 'happy',
-  AI_VOICEMAIL_QUIET_MS: '900', AI_HELLO_WAIT_MS: '700',
+  AI_VOICEMAIL_QUIET_MS: '900', AI_HELLO_WAIT_MS: '700', AI_COMPANY_HELLO_WAIT_MS: '1500', AI_MENU_QUIET_MS: '500',
 });
 
 // ---------- fake Claude ----------
@@ -286,10 +286,10 @@ function twilioStream(callSid, params, { echoMarks = true } = {}) {
   const VM = "Hi, this is Joseph Dittman's office about claim one two three. Please call eight three two, five zero three, five eight six six.";
   const vmTool = { text: '', tool: { name: 'leave_voicemail', input: { message: VM } } };
   let n = 0;
-  async function outbound(script, opts) {
+  async function outbound(script, opts, context = 'Ask about the supplement.') {
     aiScript = script;
     const sid = 'CAout' + (++n);
-    const row = svc.createCallRow({ direction: 'outbound', kind: 'ai', from_number: '+12545550199', to_number: '+1713555016' + n, our_number: '+12545550199', other_number: '+1713555016' + n, ai_agent_id: 1, ai_context: 'Ask about the supplement.', status: 'queued', call_sid: sid });
+    const row = svc.createCallRow({ direction: 'outbound', kind: 'ai', from_number: '+12545550199', to_number: '+1713555016' + n, our_number: '+12545550199', other_number: '+1713555016' + n, ai_agent_id: 1, ai_context: context, status: 'queued', call_sid: sid });
     const from = cart.ttsReqs.length; const aiFrom = aiRequests.length;
     const st = twilioStream(sid, { key, callId: String(row.id), greet: '0' }, opts);
     await st.ready;
@@ -361,6 +361,64 @@ function twilioStream(callSid, params, { echoMarks = true } = {}) {
   c = await outbound([{ text: 'Hi, this is Rise Public Adjusting.' }]);
   await until(() => c.said().includes('Rise Public'), 2500); ok('speaks first if nobody says anything');
   c.s.ws.close(); await sleep(200);
+
+  console.log('Outbound calls — insurance phone menus');
+  const CTX = 'Carrier: State Farm. Claim number: 43-0T8K-743. Ask for the status of the appraisal demand.';
+  const menus = require('../src/ai/phone-menu');
+  assert.equal(menus.keypadDigits('43-0T8K-743'), '430885743'); assert.equal(menus.keypadDigits('PQRSTUVWXYZ'), '77778889999'); ok('letters become the right phone keys');
+  assert.deepEqual(menus.claimNumbers('Claim # 0846718245, then claim number is 01-010-314882.'), ['0846718245', '01-010-314882']); ok('finds claim numbers in the instructions');
+  const lastUser = (r) => { const m = r.messages[r.messages.length - 1].content; return typeof m === 'string' ? m : m.map((b) => b.text || '').join(''); };
+  const press = (name, input) => ({ text: '', tool: { name, input } });
+
+  c = await outbound([press('press_keys', { digits: '2' }), press('enter_number', { value: '43-0T8K-743', pound: true }), press('stay_quiet', {}), { text: 'Hi, this is Rise Public Adjusting, calling about a claim.' }], undefined, CTX);
+  await sleep(1000); assert.equal(c.said(), ''); ok('does not talk while a phone system is starting up');
+  sttSay({ type: 'turn.end', transcript: 'Thank you for calling Practice Mutual.' }); await sleep(250);
+  sttSay({ type: 'turn.end', transcript: 'To report a new claim, press 1.' }); await sleep(250);
+  sttSay({ type: 'turn.update', transcript: 'For an existing' }); await sleep(400);
+  assert.equal(c.ai().length, 0);
+  sttSay({ type: 'turn.end', transcript: 'For an existing claim, press 2.' });
+  await until(() => c.ai().length === 1);
+  assert.ok(/press 1.*press 2/.test(lastUser(c.ai()[0]))); ok('hears every option before choosing');
+  assert.ok(JSON.stringify(c.ai()[0].system).includes('four, three, zero, T as in Tom, eight, K as in King')); ok('knows how to say the claim number');
+  await sleep(300);
+  sttSay({ type: 'turn.end', transcript: 'Please enter your claim number, then press pound.' });
+  await until(() => c.ai().length === 2); await sleep(200);
+  assert.ok(c.ai().length === 2 && c.said() === ''); ok('enters the claim number without talking');
+  sttSay({ type: 'turn.end', transcript: 'All representatives are busy. Please hold.' });
+  await until(() => c.ai().length === 3); await sleep(300); assert.equal(c.said(), ''); ok('stays quiet on hold');
+  sttSay({ type: 'turn.end', transcript: 'Claims, this is Maria. How can I help you?' });
+  await until(() => c.said().includes('calling about a claim')); ok('introduces itself when a person picks up');
+  c.s.ws.close(); await sleep(300);
+  const log = c.row().transcript.map((t) => t.text).join(' | ');
+  assert.ok(log.includes('[pressed 2]') && log.includes('430885743#') && log.includes('press 1')); ok('menu and key presses are in the call log');
+
+  c = await outbound([press('press_keys', { digits: '43-0T8K' }), press('stay_quiet', {})], undefined, CTX);
+  sttSay({ type: 'turn.end', transcript: 'Please enter your claim number.' });
+  await until(() => c.ai().length === 2); c.s.ws.close(); await sleep(300);
+  assert.ok(!c.row().transcript.some((t) => /^\[pressed/.test(t.text))); ok('never presses half a claim number');
+
+  c = await outbound([vmTool], undefined, CTX);
+  sttSay({ type: 'turn.end', transcript: 'Thank you for calling State Farm.' });
+  sttSay({ type: 'turn.end', transcript: 'You have reached the voicemail of Mark. Leave a message.' });
+  await until(() => c.ai().length === 1); await c.amd('machine_end_beep'); await until(() => c.said().includes(VM)); ok('still leaves a voicemail after a company greeting');
+  await until(c.hungUp, 4000); await sleep(200);
+
+  console.log('Practice phone line');
+  const dbx = require('../src/db');
+  dbx.run("INSERT OR IGNORE INTO phone_numbers (number) VALUES ('+12545550199')"); dbx.run("INSERT OR IGNORE INTO phone_numbers (number) VALUES ('+12545550188')");
+  const incoming = (from) => hook('/twilio/voice/incoming', { CallSid: 'CAprac' + from, From: from, To: '+12545550188' });
+  const text = async (r) => (typeof r.text === 'function' ? r.text() : r.text || r.body || r.data);
+  assert.ok(!(await text(await incoming('+12545550199'))).includes('Practice Mutual')); ok('off unless an AI call of ours is dialing it');
+  const pr = svc.createCallRow({ direction: 'outbound', kind: 'ai', from_number: '+12545550199', to_number: '+12545550188', our_number: '+12545550199', other_number: '+12545550188', ai_agent_id: 1, ai_context: CTX, status: 'queued', call_sid: 'CAprac1' });
+  assert.ok((await text(await incoming('+17135550000'))).includes('Practice Mutual') === false); ok('outside callers never hear it');
+  assert.ok((await text(await incoming('+12545550199'))).includes('Practice Mutual')); ok('answers our own AI call with the practice menu');
+  const st = async (step, body) => text(await hook(`/twilio/voice/practice?callId=${pr.id}&step=${step}`, body));
+  assert.ok((await st('start-keys', { Digits: '1' })).includes('not a valid option'));
+  assert.ok((await st('start-keys', { Digits: '2' })).includes('enter your claim number'));
+  assert.ok((await st('claim-keys', { Digits: '4308' })).includes('not able to find'));
+  assert.ok((await st('claim-keys', { Digits: '430885743' })).includes('I found your claim'));
+  assert.ok((await st('found-keys', { Digits: '0' })).includes('stay on the line'));
+  assert.ok(svc.getCall(pr.id).notes.includes('"430885743" (correct)')); ok('checks each key press and writes down what it got');
 
   console.log('Cartesia voice — transcript stays clean when cut off');
   const { spoken } = require('../src/ai/agent');

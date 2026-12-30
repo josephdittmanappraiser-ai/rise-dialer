@@ -10,6 +10,7 @@ const ringing = require('../ringing');
 const leads = require('../leads');
 const cartesia = require('../ai/cartesia-bridge');
 const { liveSession } = require('../ai/agent');
+const practice = require('./practice');
 
 const router = express.Router();
 const { VoiceResponse, MessagingResponse } = tw.twilio.twiml;
@@ -237,6 +238,9 @@ router.post('/voice/incoming', (req, res) => {
   const twiml = new VoiceResponse();
   const ourNum = e164(req.body.To);
   const caller = e164(req.body.From);
+  // Our own AI calling one of our own numbers: the practice phone menu (nobody's phone rings).
+  const practiceRow = practice.practiceCallFor(caller, ourNum);
+  if (practiceRow) return sendTwiml(res, practice.handle(practiceRow, 'start', {}));
   const num = svc.numberRow(ourNum) || { inbound_mode: 'ring_all', number: ourNum };
   let agent = num.ai_agent_id ? get('SELECT * FROM ai_agents WHERE id = ? AND active = 1', num.ai_agent_id) : null;
   if (!agent && num.inbound_mode === 'ai') agent = svc.findAgent(); // AI line with no agent picked: use the first active one
@@ -419,6 +423,12 @@ router.post('/voice/voicemail-text', (req, res) => {
     svc.notifySlack(`:mailbox_with_mail: Voicemail from ${row.contact_name || prettyPhone(row.other_number)}: "${req.body.TranscriptionText}"`);
   }
   res.sendStatus(204);
+});
+
+router.post('/voice/practice', (req, res) => {
+  const row = svc.getCall(Number(req.query.callId));
+  if (!row) { const t = new VoiceResponse(); t.hangup(); return sendTwiml(res, t); }
+  sendTwiml(res, practice.handle(row, String(req.query.step || 'start'), req.body));
 });
 
 // ---- AI calls -----------------------------------------------------------

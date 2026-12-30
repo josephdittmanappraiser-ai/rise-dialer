@@ -40,6 +40,12 @@ module.exports = {
     voicemailQuietMs: Number(env.AI_VOICEMAIL_QUIET_MS || 5000),
     // Outbound calls let the other side speak first, for up to this long.
     helloWaitMs: Number(env.AI_HELLO_WAIT_MS || 2500),
+    // Longer when the call is about a claim: insurance phone systems are slow to start talking.
+    companyHelloWaitMs: Number(env.AI_COMPANY_HELLO_WAIT_MS || 6000),
+    // Phone menus: act once the recording has been quiet this long.
+    menuQuietMs: Number(env.AI_MENU_QUIET_MS || 1400),
+    // Hang up an outbound AI call after this long, so it can't sit on hold all day.
+    maxCallMinutes: Number(env.AI_MAX_CALL_MINUTES || 45),
   },
 
   cartesia: {

@@ -5,6 +5,7 @@ const config = require('../config');
 const { get, getSetting } = require('../db');
 const svc = require('../services');
 const { prettyPhone, safeJson } = require('../util');
+const menus = require('./phone-menu');
 
 let _anthropic = null;
 function anthropic() {
@@ -72,8 +73,25 @@ const TOOLS = [
   },
   {
     name: 'press_keys',
-    description: 'Press phone keypad keys to navigate an automated phone menu (IVR). Digits 0-9, * and #; "w" waits half a second. After pressing, stay silent and wait for the next prompt.',
+    description: 'Press phone keypad keys to choose a menu option or dial an extension. Digits 0-9, * and # only; "w" waits half a second between keys. For claim numbers, policy numbers or anything with letters use enter_number instead. After pressing, stay silent and wait for the next prompt.',
     input_schema: { type: 'object', properties: { digits: { type: 'string' } }, required: ['digits'] },
+  },
+  {
+    name: 'enter_number',
+    description: 'Type a claim number, policy number, ZIP code or phone number on the keypad when an automated system asks for it. Give it exactly as written, letters and dashes included (e.g. "43-0T8K-743"); letters are converted to the right keys for you. Only enter numbers that are in your instructions.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        value: { type: 'string', description: 'The number exactly as written in your instructions' },
+        pound: { type: 'boolean', description: 'true if the system said to press pound (hash) when finished' },
+      },
+      required: ['value'],
+    },
+  },
+  {
+    name: 'stay_quiet',
+    description: 'Say nothing and keep listening. Use this on hold, during recorded announcements, and when a menu has not reached the option you need yet.',
+    input_schema: { type: 'object', properties: {} },
   },
 ];
 
@@ -95,6 +113,25 @@ const spoken = (text) => String(text || '').replace(/<\/?(emotion|speed|volume|b
 
 function nowCentral() {
   return new Date().toLocaleString('en-US', { timeZone: config.timezone, dateStyle: 'full', timeStyle: 'short' });
+}
+
+// How to get through an insurance company's phone system, with this call's claim numbers spelled out.
+function menuGuide(call) {
+  const claims = menus.claimNumbers(call.ai_context);
+  return `
+# Phone menus
+Many numbers answer with an automated system. Its words reach you marked "(Recording)". That mark is only a guess: if the words are plainly a person talking to you, answer them.
+- Listen to the options, then use press_keys for the best one. Go toward an existing claim, claim status, or a representative. Never choose a new claim, sales, billing or payments.
+- If it asks you to speak ("in a few words, tell me why you are calling"), say only a few words, like "existing claim status" or "representative". Never give your introduction to a recording.
+- Asked for a claim, policy, ZIP or phone number: use enter_number with the number from your instructions. If the system cannot find it, try once more by saying it out loud one character at a time, then ask for a "representative" or press 0.
+- Asked for something you do not have (a PIN, member number, date of birth, Social Security number): never guess or make one up. Say "representative" or press 0.
+- Answer truthfully about who you are. You are not the policyholder, an agent or an employee; pick "other", "third party" or "representative".
+- If offered a callback instead of holding, stay on the line.
+- On hold or during announcements, use stay_quiet. If a hold message says to press a key to keep holding, press it.
+- When a real person answers, give your introduction from the start: they heard nothing before.
+- If you have been through the same menu three times without getting further, use record_result (no_decision) with the exact words of the prompt you are stuck on, then end_call with outcome "Stuck in phone menu".${claims.map((c) => `
+- Claim number ${c}: to say it, say "${menus.sayCharacters(c)}", slowly, exactly that way. On the keypad, use enter_number with "${c}".`).join('')}
+`;
 }
 
 function buildSystemPrompt(agent, call) {
@@ -120,9 +157,9 @@ ${contact ? `- Contact on file: ${contact.name || ''}${contact.company ? `, ${co
 ${outbound ? `- Open the call with: "Hi, this is ${business}, calling about" and then the reason for the call. Do not describe yourself as an AI, automated, virtual or digital assistant in your opening or anywhere else unless they ask; if they ask, answer honestly.
 - If they ask you not to call them again, apologize, use record_result with status do_not_call, then end_call.
 - VOICEMAIL: the moment you hear a recorded voicemail greeting, say nothing out loud and use leave_voicemail with your complete message (who you are, why you called, and the callback number: the one in your instructions, otherwise ${prettyPhone(call.our_number)}). The phone system waits for the beep, plays the message, saves the result and hangs up. Never speak a voicemail message yourself, never use record_result or end_call for a voicemail, and ignore any older instruction to do it another way. Always leave a voicemail unless your instructions say not to for this greeting. If the greeting says to press a key to leave a message, use press_keys first. If the mailbox is full, use end_call with outcome "Mailbox full".
-- If you reach an automated phone menu, listen to the options and use press_keys to navigate toward a person or the right department. While waiting on hold, stay silent (reply with nothing).` : ''}
+- If you reach an automated phone system, follow "Phone menus" below.` : ''}
 - Use transfer_to_human when they ask for a person or need something you can't handle.
-
+${outbound ? menuGuide(call) : ''}
 # Instructions from ${business}
 ${agent.instructions}
 ${call.ai_context ? `\n# About this specific call\n${call.ai_context}` : ''}`;
@@ -214,6 +251,27 @@ class RelaySession {
     this.hearsSpeech = false;  // true when the voice bridge reports speech as it happens (onSpeech)
     this.helloTimer = null;
     this.vmTimer = null;
+    this.menu = false;         // an automated phone system is on the line: hear each prompt out before acting
+    this.menuHeard = [];       // what the recording has said since we last acted
+    this.menuTimer = null;
+  }
+
+  // ---- automated phone menus ----
+  // Recordings pause between sentences. Collect them until the line goes quiet, so the AI hears
+  // every option before pressing a key instead of answering (and talking over) the first sentence.
+  hearRecording(text) {
+    this.menu = true;
+    this.menuHeard.push(text);
+    this.armMenuTimer();
+  }
+  armMenuTimer() {
+    clearTimeout(this.menuTimer);
+    this.menuTimer = setTimeout(() => this.flushMenu(), config.ai.menuQuietMs);
+  }
+  flushMenu() {
+    clearTimeout(this.menuTimer); this.menuTimer = null;
+    const heard = this.menuHeard.splice(0).join(' ');
+    if (heard) this.enqueue(() => this.respond(`(Recording) ${heard}`, { logged: true }));
   }
 
   // ---- letting the other side talk first (outbound) ----
@@ -229,6 +287,7 @@ class RelaySession {
   onSpeech() {
     this.lastHeardAt = Date.now();
     if (this.helloTimer) this.waitForHello(8000); // they started; let them finish
+    if (this.menuTimer) this.armMenuTimer();
     if (this.vm === 'waiting') this.armQuietTimer();
     // We started without hearing a beep and the greeting carried on: stop and wait again.
     if (this.vm === 'speaking' && !this.vmOnBeep && this.vmRestarts < 2 && Date.now() - this.vmStartedAt < 6000) {
@@ -248,6 +307,7 @@ class RelaySession {
     this.beepAt = Date.now();
     if (this.vm === 'waiting') return this.speakVoicemail(true);
     if (this.vm || this.ending) return;
+    if (this.menuHeard.length) this.flushMenu();
     // Beep before the AI worked out it was voicemail: give its reply a moment, then ask.
     setTimeout(() => {
       if (this.vm || this.ending || this.turn) return;
@@ -337,7 +397,7 @@ class RelaySession {
     if (!this.call.call_sid && msg.callSid) svc.updateCall(this.call.id, { call_sid: msg.callSid });
     svc.updateCall(this.call.id, { status: 'in-progress' });
     this.system = buildSystemPrompt(this.agent, this.call);
-    this.tools = this.call.direction === 'outbound' ? TOOLS : TOOLS.filter((t) => t.name !== 'leave_voicemail');
+    this.tools = this.call.direction === 'outbound' ? TOOLS : TOOLS.filter((t) => !['leave_voicemail', 'enter_number', 'stay_quiet'].includes(t.name));
     live.set(this.call.id, this);
 
     if (!anthropic()) {
@@ -355,7 +415,9 @@ class RelaySession {
       if (this.call.direction === 'outbound' && this.hearsSpeech) {
         // Let them say hello (or let a recorded greeting play out) before we talk.
         this.pushUser('(The call just connected. Wait to hear who or what answered. If a person answered, open with "Hi, this is ' + (this.agent.business_name || config.businessName) + ', calling about" and the reason for the call. Do not say you are an AI or automated assistant. If it is a voicemail greeting, say nothing and use leave_voicemail. If it is a phone menu, handle that instead.)');
-        this.waitForHello(config.ai.helloWaitMs);
+        // Company phone systems can take a few seconds to start; don't talk into that gap.
+        const company = menus.claimNumbers(this.call.ai_context).length > 0;
+        this.waitForHello(company ? config.ai.companyHelloWaitMs : config.ai.helloWaitMs);
         return;
       }
       // Claude opens the call itself (used for outbound calls so it can greet the person by name).
@@ -386,6 +448,23 @@ class RelaySession {
       return;
     }
     if (this.turn) this.abortTurn(this.turn.text); // they started talking before we finished
+    if (this.call && this.call.direction === 'outbound') {
+      const live = menus.soundsLive(text);
+      if (!live && !menus.soundsVoicemail(text) && (this.menu || menus.soundsRecorded(text))) {
+        this.transcript.push({ role: 'caller', text, at: new Date().toISOString() });
+        return this.hearRecording(text);
+      }
+      if (this.menuHeard.length) {
+        // A person (or a voicemail greeting) came on right after a recording: pass it all on now.
+        this.menu = false;
+        this.transcript.push({ role: 'caller', text, at: new Date().toISOString() });
+        clearTimeout(this.menuTimer); this.menuTimer = null;
+        const before = this.menuHeard.splice(0).join(' ');
+        this.enqueue(() => this.respond(`(Recording) ${before}\n(Now) ${text}`, { logged: true }));
+        return;
+      }
+      this.menu = false;
+    }
     this.enqueue(() => this.respond(text));
   }
 
@@ -416,10 +495,10 @@ class RelaySession {
     else this.messages.push({ role: 'user', content: text });
   }
 
-  async respond(userText, { synthetic = false } = {}) {
+  async respond(userText, { synthetic = false, logged = false } = {}) {
     if (this.ending || this.vm) return;
     this.pushUser(userText);
-    if (!synthetic) this.transcript.push({ role: 'caller', text: userText, at: new Date().toISOString() });
+    if (!synthetic && !logged) this.transcript.push({ role: 'caller', text: userText, at: new Date().toISOString() });
 
     let spokenChars = 0;
     for (let hop = 0; hop < 6; hop++) {
@@ -540,12 +619,24 @@ class RelaySession {
           return { result: 'Result saved.' };
         }
         case 'press_keys': {
-          const digits = String(input.digits || '').replace(/[^0-9w#*]/g, '');
-          if (!digits) return { result: 'No valid digits.' };
+          const asked = String(input.digits || '').trim();
+          if (/[a-vx-z]/i.test(asked)) return { result: 'Nothing was pressed: that has letters in it. Use enter_number with the number exactly as written.' };
+          const digits = asked.replace(/[^0-9w#*]/g, '');
+          if (/^w*$/.test(digits)) return { result: 'Nothing was pressed. Keep listening.', stop: true };
           this.send({ type: 'sendDigits', digits });
           this.transcript.push({ role: 'agent', text: `[pressed ${digits}]`, at: new Date().toISOString() });
           return { result: `Pressed ${digits}. Now stay silent and wait for what the menu says next.`, stop: true };
         }
+        case 'enter_number': {
+          const digits = menus.keypadDigits(input.value);
+          if (!digits) return { result: 'No number given.' };
+          const keys = digits + (input.pound ? '#' : '');
+          this.send({ type: 'sendDigits', digits: keys });
+          this.transcript.push({ role: 'agent', text: `[entered ${String(input.value).trim()} on the keypad: ${keys}]`, at: new Date().toISOString() });
+          return { result: `Entered ${keys}. Now stay silent and wait for what the system says next.`, stop: true };
+        }
+        case 'stay_quiet':
+          return { result: 'Listening.', stop: true };
         default:
           return { result: `Unknown tool ${name}` };
       }
@@ -567,7 +658,7 @@ class RelaySession {
     if (!this.call) return;
     const callId = this.call.id;
     if (live.get(callId) === this) live.delete(callId);
-    for (const t of [this.helloTimer, this.vmTimer, this.vmEndTimer]) clearTimeout(t);
+    for (const t of [this.helloTimer, this.vmTimer, this.vmEndTimer, this.menuTimer]) clearTimeout(t);
     if (this.vm === 'waiting') this.outcome = 'Voicemail, no message left';
     if (this.vm === 'speaking') this.outcome = 'Voicemail cut off before the end';
     const transcript = this.transcript;
