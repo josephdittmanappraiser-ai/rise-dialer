@@ -128,7 +128,9 @@ Many numbers answer with an automated system. Its words reach you marked "(Recor
 - Answer truthfully about who you are. You are not the policyholder, an agent or an employee; pick "other", "third party" or "representative".
 - If offered a callback instead of holding, stay on the line.
 - On hold or during announcements, use stay_quiet. If a hold message says to press a key to keep holding, press it.
-- When a real person answers, give your introduction from the start: they heard nothing before.
+- When a real person answers, give your introduction from the start: they heard nothing before. Keep it to one or two short sentences: who you are and what you need the status of, then offer the claim number.
+- Reps pause while they look things up. If they are in the middle of telling you something, reply with nothing and let them finish. Never talk over them, and never fill the pause with "great" or "thank you".
+- Do not say goodbye until you have asked for everything your instructions need, and read back any name, phone number or email you were given.
 - If you have been through the same menu three times without getting further, use record_result (no_decision) with the exact words of the prompt you are stuck on, then end_call with outcome "Stuck in phone menu".${claims.map((c) => `
 - Claim number ${c}: to say it, say "${menus.sayCharacters(c)}", slowly, exactly that way. On the keypad, use enter_number with "${c}".`).join('')}
 `;
@@ -258,21 +260,27 @@ class RelaySession {
   }
 
   // ---- automated phone menus ----
-  // Recordings pause between sentences. Collect them until the line goes quiet, so the AI hears
-  // every option before pressing a key instead of answering (and talking over) the first sentence.
-  hearRecording(text) {
-    this.menu = true;
-    this.menuHeard.push(text);
+  // Recordings (and people looking something up) pause between sentences. Collect what they say until
+  // the line goes quiet, so the AI hears every option, or the rep's whole answer, before acting.
+  hear(text, recording) {
+    this.menu = recording;
+    this.menuHeard.push({ text, recording });
+    // A question is waiting for us, so answer those sooner.
+    this.quietMs = recording ? config.ai.menuQuietMs : /\?\s*$/.test(text) ? config.ai.personQuietMs / 2 : config.ai.personQuietMs;
     this.armMenuTimer();
   }
-  armMenuTimer() {
+  armMenuTimer(ms = this.quietMs) {
     clearTimeout(this.menuTimer);
-    this.menuTimer = setTimeout(() => this.flushMenu(), config.ai.menuQuietMs);
+    this.menuTimer = setTimeout(() => this.flushMenu(), ms);
   }
   flushMenu() {
     clearTimeout(this.menuTimer); this.menuTimer = null;
-    const heard = this.menuHeard.splice(0).join(' ');
-    if (heard) this.enqueue(() => this.respond(`(Recording) ${heard}`, { logged: true }));
+    const heard = this.menuHeard.splice(0);
+    if (!heard.length) return;
+    const join = (rec) => heard.filter((h) => h.recording === rec).map((h) => h.text).join(' ');
+    const [recorded, now] = [join(true), join(false)];
+    const text = recorded ? `(Recording) ${recorded}${now ? `\n(Now) ${now}` : ''}` : now;
+    this.enqueue(() => this.respond(text, { logged: true }));
   }
 
   // ---- letting the other side talk first (outbound) ----
@@ -288,7 +296,7 @@ class RelaySession {
   onSpeech() {
     this.lastHeardAt = Date.now();
     if (this.helloTimer) this.waitForHello(8000); // they started; let them finish
-    if (this.menuTimer) this.armMenuTimer();
+    if (this.menuTimer) this.armMenuTimer(Math.max(this.quietMs, config.ai.personQuietMs)); // still talking
     if (this.vm === 'waiting') this.armQuietTimer();
     // We started without hearing a beep and the greeting carried on: stop and wait again.
     if (this.vm === 'speaking' && !this.vmOnBeep && this.vmRestarts < 2 && Date.now() - this.vmStartedAt < 6000) {
@@ -397,6 +405,7 @@ class RelaySession {
     this.agent = get('SELECT * FROM ai_agents WHERE id = ?', this.call.ai_agent_id) || svc.findAgent();
     if (!this.call.call_sid && msg.callSid) svc.updateCall(this.call.id, { call_sid: msg.callSid });
     svc.updateCall(this.call.id, { status: 'in-progress' });
+    this.claimCall = this.call.direction === 'outbound' && menus.claimNumbers(this.call.ai_context).length > 0;
     this.system = buildSystemPrompt(this.agent, this.call);
     this.tools = this.call.direction === 'outbound' ? TOOLS : TOOLS.filter((t) => !['leave_voicemail', 'enter_number', 'stay_quiet'].includes(t.name));
     live.set(this.call.id, this);
@@ -417,8 +426,7 @@ class RelaySession {
         // Let them say hello (or let a recorded greeting play out) before we talk.
         this.pushUser('(The call just connected. Wait to hear who or what answered. If a person answered, open with "Hi, this is ' + (this.agent.business_name || config.businessName) + ', calling about" and the reason for the call. Do not say you are an AI or automated assistant. If it is a voicemail greeting, say nothing and use leave_voicemail. If it is a phone menu, handle that instead.)');
         // Company phone systems can take a few seconds to start; don't talk into that gap.
-        const company = menus.claimNumbers(this.call.ai_context).length > 0;
-        this.waitForHello(company ? config.ai.companyHelloWaitMs : config.ai.helloWaitMs);
+        this.waitForHello(this.claimCall ? config.ai.companyHelloWaitMs : config.ai.helloWaitMs);
         return;
       }
       // Claude opens the call itself (used for outbound calls so it can greet the person by name).
@@ -451,20 +459,15 @@ class RelaySession {
     if (this.turn) this.abortTurn(this.turn.text); // they started talking before we finished
     if (this.call && this.call.direction === 'outbound') {
       const live = menus.soundsLive(text);
-      const recorded = this.person ? menus.soundsMachine(text) : this.menu || menus.soundsRecorded(text);
-      if (!live && !menus.soundsVoicemail(text) && recorded) {
-        this.person = false;
-        this.transcript.push({ role: 'caller', text, at: new Date().toISOString() });
-        return this.hearRecording(text);
-      }
+      const voicemail = menus.soundsVoicemail(text);
+      const recorded = !live && !voicemail && (this.person ? menus.soundsMachine(text) : this.menu || menus.soundsRecorded(text));
+      if (recorded) this.person = false;
       if (live) this.person = true;
-      if (this.menuHeard.length) {
-        // A person (or a voicemail greeting) came on right after a recording: pass it all on now.
-        this.menu = false;
+      // On claim calls let a person finish the thought; they pause while they look things up.
+      if (recorded || this.menuHeard.length || (this.claimCall && !voicemail)) {
         this.transcript.push({ role: 'caller', text, at: new Date().toISOString() });
-        clearTimeout(this.menuTimer); this.menuTimer = null;
-        const before = this.menuHeard.splice(0).join(' ');
-        this.enqueue(() => this.respond(`(Recording) ${before}\n(Now) ${text}`, { logged: true }));
+        this.hear(text, recorded);
+        if (voicemail || (!recorded && !this.claimCall)) this.flushMenu();
         return;
       }
       this.menu = false;

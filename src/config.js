@@ -44,6 +44,8 @@ module.exports = {
     companyHelloWaitMs: Number(env.AI_COMPANY_HELLO_WAIT_MS || 6000),
     // Phone menus: act once the recording has been quiet this long.
     menuQuietMs: Number(env.AI_MENU_QUIET_MS || 1400),
+    // Claim calls: a person has finished talking once they have been quiet this long.
+    personQuietMs: Number(env.AI_PERSON_QUIET_MS || 1100),
     // Hang up an outbound AI call after this long, so it can't sit on hold all day.
     maxCallMinutes: Number(env.AI_MAX_CALL_MINUTES || 45),
   },

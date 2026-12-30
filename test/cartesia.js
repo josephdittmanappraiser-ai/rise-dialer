@@ -17,7 +17,7 @@ Object.assign(process.env, {
   AI_CALL_HOURS: '0-24',
   ADMIN_EMAIL: 'joseph@test.com', ADMIN_PASSWORD: 'password123', ADMIN_NAME: 'Joseph Dittman',
   AI_VOICE_PROVIDER: 'cartesia', CARTESIA_API_KEY: 'sk_car_test', CARTESIA_BASE_URL: `ws://localhost:${FAKE_CARTESIA_PORT}`, CARTESIA_SPEED: '1.1', CARTESIA_EMOTION: 'happy',
-  AI_VOICEMAIL_QUIET_MS: '900', AI_HELLO_WAIT_MS: '700', AI_COMPANY_HELLO_WAIT_MS: '1500', AI_MENU_QUIET_MS: '500',
+  AI_VOICEMAIL_QUIET_MS: '900', AI_HELLO_WAIT_MS: '700', AI_COMPANY_HELLO_WAIT_MS: '1500', AI_MENU_QUIET_MS: '500', AI_PERSON_QUIET_MS: '400',
 });
 
 // ---------- fake Claude ----------
@@ -391,9 +391,16 @@ function twilioStream(callSid, params, { echoMarks = true } = {}) {
   await until(() => c.said().includes('calling about a claim')); ok('introduces itself when a person picks up');
   await sleep(300); const heardBefore = c.ai().length;
   sttSay({ type: 'turn.end', transcript: 'Okay, can you enter your name on the menu of options we have for that.' });
-  await sleep(300); assert.equal(c.ai().length, heardBefore + 1); assert.ok(!lastUser(c.ai()[heardBefore]).includes('(Recording)')); ok('a person is answered right away, not treated as a recording');
+  await sleep(600); assert.equal(c.ai().length, heardBefore + 1); assert.ok(!lastUser(c.ai()[heardBefore]).includes('(Recording)')); ok('a person is answered right away, not treated as a recording');
   sttSay({ type: 'turn.end', transcript: 'All of our agents are busy. Your call will be answered in the order received.' });
   await sleep(200); assert.equal(c.ai().length, heardBefore + 1); await until(() => c.ai().length === heardBefore + 2); assert.ok(lastUser(c.ai()[heardBefore + 1]).includes('(Recording)')); ok('goes back to hold mode if they transfer the call');
+  const n0 = c.ai().length;
+  sttSay({ type: 'turn.end', transcript: 'Yes, we did receive the demand.' }); await sleep(250);
+  sttSay({ type: 'turn.update', transcript: 'It looks like' }); await sleep(250);
+  assert.equal(c.ai().length, n0);
+  sttSay({ type: 'turn.end', transcript: 'It looks like John Sample was assigned.' });
+  await until(() => c.ai().length === n0 + 1); await sleep(300);
+  assert.ok(/receive the demand\. It looks like John/.test(lastUser(c.ai()[n0])) && c.ai().length === n0 + 1); ok('lets a rep pause and finish before it talks');
   c.s.ws.close(); await sleep(300);
   const log = c.row().transcript.map((t) => t.text).join(' | ');
   assert.deepEqual(c.s.keys, ['2', '430885743#']); ok('sends the right keys, claim number included');
@@ -425,6 +432,11 @@ function twilioStream(callSid, params, { echoMarks = true } = {}) {
   assert.ok((await st('claim-keys', { Digits: '4308' })).includes('not able to find'));
   assert.ok((await st('claim-keys', { Digits: '430885743' })).includes('I found your claim'));
   assert.ok((await st('found-keys', { Digits: '0' })).includes('stay on the line'));
+  const { heardNumber } = require('../src/routes/practice');
+  assert.equal(heardNumber('430 T as in Tom 8 K as in king 743.'), '430T8K743'); assert.equal(heardNumber('Four three zero, T as in Tom, eight, K as in King, seven four three'), '430T8K743');
+  assert.ok((await st('voice-why', { SpeechResult: 'Claim status.' })).includes('say or enter'));
+  assert.ok((await st('voice-claim', { Digits: '430885743' })).includes('not able to locate'));
+  assert.ok((await st('voice-claim', { SpeechResult: '430 T as in Tom 8 K as in king 743.' })).includes('stay on the line')); ok('voice menu: refuses the keypad, takes the spoken claim number');
   assert.ok(svc.getCall(pr.id).notes.includes('"430885743" (correct)')); ok('checks each key press and writes down what it got');
 
   console.log('Cartesia voice — transcript stays clean when cut off');
