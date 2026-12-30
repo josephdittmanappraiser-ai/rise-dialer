@@ -389,11 +389,11 @@ function twilioStream(callSid, params, { echoMarks = true } = {}) {
   await until(() => c.ai().length === 3); await sleep(300); assert.equal(c.said(), ''); ok('stays quiet on hold');
   sttSay({ type: 'turn.end', transcript: 'Claims, this is Maria. How can I help you?' });
   await until(() => c.said().includes('calling about a claim')); ok('introduces itself when a person picks up');
-  await sleep(300); let before = c.ai().length;
+  await sleep(300); const heardBefore = c.ai().length;
   sttSay({ type: 'turn.end', transcript: 'Okay, can you enter your name on the menu of options we have for that.' });
-  await sleep(300); assert.equal(c.ai().length, before + 1); assert.ok(!lastUser(c.ai()[before]).includes('(Recording)')); ok('a person is answered right away, not treated as a recording');
+  await sleep(300); assert.equal(c.ai().length, heardBefore + 1); assert.ok(!lastUser(c.ai()[heardBefore]).includes('(Recording)')); ok('a person is answered right away, not treated as a recording');
   sttSay({ type: 'turn.end', transcript: 'All of our agents are busy. Your call will be answered in the order received.' });
-  await sleep(200); assert.equal(c.ai().length, before + 1); await until(() => c.ai().length === before + 2); assert.ok(lastUser(c.ai()[before + 1]).includes('(Recording)')); ok('goes back to hold mode if they transfer the call');
+  await sleep(200); assert.equal(c.ai().length, heardBefore + 1); await until(() => c.ai().length === heardBefore + 2); assert.ok(lastUser(c.ai()[heardBefore + 1]).includes('(Recording)')); ok('goes back to hold mode if they transfer the call');
   c.s.ws.close(); await sleep(300);
   const log = c.row().transcript.map((t) => t.text).join(' | ');
   assert.deepEqual(c.s.keys, ['2', '430885743#']); ok('sends the right keys, claim number included');
