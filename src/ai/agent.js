@@ -231,6 +231,7 @@ function repairHistory(messages) {
 // Calls in progress, so Twilio's beep detection can reach the right one.
 const live = new Map();
 const liveSession = (callId) => live.get(callId) || null;
+const AFTER_TONE = /\b(after|at) the (tone|beep)\W*$/i;
 const MAILBOX_FULL = /(mailbox|voice ?mail(box)?) (is|was) (currently )?full|(cannot|can't|can not|unable to) (accept|take|receive) (any )?(new |more )?messages/i;
 
 // One instance per live call.
@@ -338,6 +339,7 @@ class RelaySession {
   }
 
   startVoicemail(message) {
+    this.toneSaid = AFTER_TONE.test(this.lastHeardText || '');
     this.vmMessage = message;
     this.vmRestarts = 0;
     this.vm = 'waiting';
@@ -349,7 +351,9 @@ class RelaySession {
   armQuietTimer() {
     clearTimeout(this.vmTimer);
     // Without live speech reports we only hear finished sentences, so allow longer.
-    const ms = config.ai.voicemailQuietMs * (this.hearsSpeech ? 1 : 2);
+    // "...after the tone" was the last thing said: the beep is next, and some mailboxes give up
+    // after five quiet seconds. If the greeting carries on, onSpeech stops us and we wait again.
+    const ms = this.toneSaid && this.hearsSpeech ? config.ai.afterToneMs : config.ai.voicemailQuietMs * (this.hearsSpeech ? 1 : 2);
     this.vmTimer = setTimeout(() => this.speakVoicemail(false), ms);
   }
 
@@ -457,6 +461,7 @@ class RelaySession {
     if (!text || this.ending) return;
     clearTimeout(this.helloTimer); this.helloTimer = null;
     this.lastHeardAt = Date.now();
+    this.lastHeardText = text;
     if (this.vm) {
       // The greeting is still going: keep it in the log, keep quiet.
       this.transcript.push({ role: 'caller', text, at: new Date().toISOString() });
@@ -471,7 +476,7 @@ class RelaySession {
         this.vm = 'failed';
         this.outcome = 'Voicemail closed, no message left';
         this.scheduleEnd({ reason: 'hangup', outcome: this.outcome }, 0);
-      } else if (this.vm === 'waiting') this.armQuietTimer();
+      } else if (this.vm === 'waiting') { this.toneSaid = AFTER_TONE.test(text); this.armQuietTimer(); }
       return;
     }
     if (this.turn) this.abortTurn(this.turn.text); // they started talking before we finished

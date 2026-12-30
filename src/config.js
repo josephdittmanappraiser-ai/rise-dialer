@@ -37,6 +37,7 @@ module.exports = {
     // Voicemail: Twilio listens for the beep on outbound AI calls (small per-call fee).
     detectBeep: bool(env.AI_DETECT_BEEP, true),
     // No beep heard? Leave the message once the greeting has been quiet this long.
+    afterToneMs: Number(env.AI_AFTER_TONE_MS || 2200),
     voicemailQuietMs: Number(env.AI_VOICEMAIL_QUIET_MS || 5000),
     // Outbound calls let the other side speak first, for up to this long.
     helloWaitMs: Number(env.AI_HELLO_WAIT_MS || 2500),

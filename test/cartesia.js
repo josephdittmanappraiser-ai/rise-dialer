@@ -17,7 +17,7 @@ Object.assign(process.env, {
   AI_CALL_HOURS: '0-24',
   ADMIN_EMAIL: 'joseph@test.com', ADMIN_PASSWORD: 'password123', ADMIN_NAME: 'Joseph Dittman',
   AI_VOICE_PROVIDER: 'cartesia', CARTESIA_API_KEY: 'sk_car_test', CARTESIA_BASE_URL: `ws://localhost:${FAKE_CARTESIA_PORT}`, CARTESIA_SPEED: '1.1', CARTESIA_EMOTION: 'happy',
-  AI_VOICEMAIL_QUIET_MS: '900', AI_HELLO_WAIT_MS: '700', AI_COMPANY_HELLO_WAIT_MS: '1500', AI_MENU_QUIET_MS: '500', AI_PERSON_QUIET_MS: '400',
+  AI_VOICEMAIL_QUIET_MS: '900', AI_AFTER_TONE_MS: '700', AI_HELLO_WAIT_MS: '700', AI_COMPANY_HELLO_WAIT_MS: '1500', AI_MENU_QUIET_MS: '500', AI_PERSON_QUIET_MS: '400',
 });
 
 // ---------- fake Claude ----------
@@ -430,6 +430,12 @@ function twilioStream(callSid, params, { echoMarks = true } = {}) {
   sttSay({ type: 'turn.end', transcript: 'Thank you for calling State Farm.' });
   sttSay({ type: 'turn.end', transcript: 'You may start your message after the tone.' });
   await until(() => c.said().includes(VM), 5000); ok('State Farm style mailbox: leaves the message even if the AI first stays quiet');
+  await until(c.hungUp, 9000); await sleep(200);
+
+  c = await outbound([vmTool], undefined, CTX);
+  sttSay({ type: 'turn.end', transcript: 'This is Brian Jones. Please leave a message.' }); await until(() => c.ai().length >= 1); await sleep(100);
+  sttSay({ type: 'turn.end', transcript: 'You may start your message after the tone.' });
+  await sleep(150); assert.equal(c.said(), ''); await until(() => c.said().includes(VM), 640); ok('starts soon after "after the tone", before the mailbox gives up');
   await until(c.hungUp, 9000); await sleep(200);
 
   c = await outbound([vmTool], undefined, CTX);
